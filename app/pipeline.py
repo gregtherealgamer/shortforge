@@ -511,7 +511,6 @@ def process_video(
             min_seconds=options["min_seconds"], max_seconds=options["max_seconds"],
             prompt=options.get("prompt", ""),
         )
-        candidates = rank_windows(candidates, limit=options["clip_count"])
     else:
         candidates = _fallback_windows(
             duration, options["min_seconds"], options["max_seconds"], options["clip_count"]
@@ -521,6 +520,8 @@ def process_video(
     except Exception:
         # Audio analysis is an optional ranking signal; it must not block video exports.
         pass
+    if words:
+        candidates = rank_windows(candidates, limit=options["clip_count"])
     if not candidates:
         raise RuntimeError(
             "No suitable clips were found. Try shorter clip lengths or a video with more speech."
