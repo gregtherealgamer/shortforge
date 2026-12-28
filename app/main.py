@@ -390,10 +390,14 @@ async def upload_music(job_id: str, file: UploadFile = File(...)) -> dict[str, s
                     raise HTTPException(413, "Music file must be 100 MB or smaller.")
                 output.write(chunk)
         if total == 0:
-            raise HTTPException(400, "The uploaded music file is empty.")
-    except Exception:
+            raise HTTPException(400, "The music file is empty.")
+        from .pipeline import probe_audio
+        probe_audio(destination)
+    except Exception as exc:
         destination.unlink(missing_ok=True)
-        raise
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(415, "The uploaded file does not contain readable audio.") from exc
     finally:
         await file.close()
     with _jobs_lock:
