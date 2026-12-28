@@ -237,6 +237,9 @@ def _render_command(
     logo_path: Path | None = None,
     music_path: Path | None = None,
     music_volume: float = 0.18,
+    broll_path: Path | None = None,
+    broll_start: float = 0.0,
+    broll_end: float | None = None,
 ) -> list[str]:
     output_dir = output_path.parent
     filters = [
@@ -253,34 +256,66 @@ def _render_command(
             f"PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,"
             f"Outline=2,Shadow=1,Alignment={alignment},MarginV={margin}'"
         )
-    title_file = None
     if title.strip():
         title_file = output_dir / (output_path.stem + "_title.txt")
-        title_file.write_text(title.strip().replace("\r", " ").replace("\n", " "), encoding="utf-8")
+        title_file.write_text(title.strip().replace("\\r", " ").replace("\\n", " "), encoding="utf-8")
         filters.append(
             f"drawtext=textfile={_escape_filter_path(title_file.name)}:"
             "fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
             "boxborderw=18:x=(w-text_w)/2:y=70"
         )
+
     command = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source_path)]
     logo_index = None
     music_index = None
+    broll_index = None
+    next_input = 1
     if logo_path:
-        logo_index = 1
+        logo_index = next_input
+        next_input += 1
         command.extend(["-loop", "1", "-i", str(logo_path)])
     if music_path:
-        music_index = 1 + (1 if logo_path else 0)
+        music_index = next_input
+        next_input += 1
         command.extend(["-stream_loop", "-1", "-i", str(music_path)])
+    if broll_path:
+        broll_index = next_input
+        command.extend(["-stream_loop", "-1", "-i", str(broll_path)])
     command.extend(["-t", f"{end - start:.3f}"])
 
     complex_parts: list[str] = []
-    if logo_path:
+    needs_video_graph = bool(logo_path or broll_path or music_path)
+    if needs_video_graph:
         complex_parts.append(f"[0:v]{','.join(filters)}[base]")
-        complex_parts.append(f"[{logo_index}:v]scale=220:-1[logo]")
-        complex_parts.append("[base][logo]overlay=W-w-36:H-h-36:shortest=1[vout]")
+        current_video = "base"
+        if logo_path:
+            complex_parts.append(f"[{logo_index}:v]scale=220:-1[logo]")
+            next_video = "withlogo" if broll_path else "vout"
+            complex_parts.append(
+                f"[{current_video}][logo]overlay=W-w-36:H-h-36:shortest=1[{next_video}]"
+            )
+            current_video = next_video
+        if broll_path:
+            dimensions = {
+                "9:16": (1080, 1920), "4:5": (1080, 1350),
+                "1:1": (1080, 1080), "16:9": (1920, 1080),
+            }
+            out_width, out_height = dimensions[aspect_ratio]
+            complex_parts.append(
+                f"[{broll_index}:v]scale={out_width}:{out_height}:"
+                f"force_original_aspect_ratio=increase,crop={out_width}:{out_height}[broll]"
+            )
+            local_start = max(0.0, broll_start)
+            local_end = min(end - start, broll_end if broll_end is not None else end - start)
+            complex_parts.append(
+                f"[{current_video}][broll]overlay=0:0:"
+                f"enable='between(t,{local_start:.3f},{local_end:.3f})':shortest=1[vout]"
+            )
+        elif not logo_path:
+            complex_parts.append("[base]null[vout]")
+
     if music_path:
-        # Keep original speech when present; fall back to the supplied music track
-        # for source videos that have no audio stream.
+        # Keep original speech when present; mix a quieter music bed underneath.
         probe = _run([
             "ffprobe", "-v", "error", "-select_streams", "a:0",
             "-show_entries", "stream=codec_type", "-of", "json", str(source_path),
@@ -302,15 +337,9 @@ def _render_command(
                 f"atrim=duration={end - start:.3f}[aout]"
             )
 
-    if complex_parts:
-        if not logo_path:
-            complex_parts.insert(0, f"[0:v]{','.join(filters)}[vout]")
-        command.extend(["-filter_complex", ";".join(complex_parts)])
-        command.extend(["-map", "[vout]"])
-        if music_path:
-            command.extend(["-map", "[aout]"])
-        else:
-            command.extend(["-map", "0:a?"])
+    if needs_video_graph:
+        command.extend(["-filter_complex", ";".join(complex_parts), "-map", "[vout]"])
+        command.extend(["-map", "[aout]"] if music_path else ["-map", "0:a?"])
     else:
         command.extend(["-vf", ",".join(filters), "-map", "0:v:0", "-map", "0:a?"])
 
@@ -322,6 +351,17 @@ def _render_command(
         str(output_path.name),
     ])
     return command
+
+
+def write_custom_srt(text: str, duration: float, destination: Path) -> None:
+    clean = text.replace("-->", "→").strip()
+    if not clean:
+        destination.write_text("", encoding="utf-8")
+        return
+    destination.write_text(
+        f"1\\n00:00:00,000 --> {_srt_time(duration)}\\n{clean}\\n",
+        encoding="utf-8",
+    )
 
 
 def render_clip(
@@ -339,25 +379,38 @@ def render_clip(
     logo_path: Path | None = None,
     music_path: Path | None = None,
     music_volume: float = 0.18,
+    broll_path: Path | None = None,
+    broll_start: float = 0.0,
+    broll_end: float | None = None,
+    caption_text: str = "",
 ) -> dict[str, Any]:
     if not source_path.is_file():
         raise RuntimeError("The original source video is missing.")
     duration, source_width, source_height = probe_video(source_path)
     if start < 0 or end <= start or end > duration + 0.1:
         raise ValueError("Clip time range is outside the source video.")
+    if broll_start < 0 or (broll_end is not None and broll_end <= broll_start):
+        raise ValueError("B-roll start/end range is invalid.")
+    if broll_end is not None and broll_end > end - start:
+        raise ValueError("B-roll range must fit within the edited clip duration.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     subtitle_path = None
     subtitle_url = None
-    if burn_captions and words:
+    if burn_captions and (caption_text.strip() or words):
         subtitle_path = output_path.with_suffix(".srt")
-        write_srt(words, start, end, subtitle_path)
+        if caption_text.strip():
+            write_custom_srt(caption_text, end - start, subtitle_path)
+        else:
+            write_srt(words, start, end, subtitle_path)
         subtitle_url = f"/subtitles/{output_path.parent.name}/{subtitle_path.name}"
 
     command = _render_command(
         source_path, output_path, start, end, aspect_ratio,
-        source_width, source_height, subtitle_path if subtitle_path and subtitle_path.stat().st_size else None,
+        source_width, source_height,
+        subtitle_path if subtitle_path and subtitle_path.stat().st_size else None,
         caption_position, caption_font_size, title, face_aware,
         logo_path=logo_path, music_path=music_path, music_volume=music_volume,
+        broll_path=broll_path, broll_start=broll_start, broll_end=broll_end,
     )
     _run(command, cwd=output_path.parent)
     return {
