@@ -3,19 +3,30 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-DB_PATH = Path(os.getenv("DATABASE_PATH", Path(os.getenv("STORAGE_DIR", "storage")) / "shortforge.sqlite3")).resolve()
+ROOT = Path(__file__).resolve().parent.parent
+STORAGE_DIR = Path(os.getenv("STORAGE_DIR", ROOT / "storage")).resolve()
+DB_PATH = Path(os.getenv("DATABASE_PATH", STORAGE_DIR / "shortforge.sqlite3")).resolve()
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
-def connect() -> sqlite3.Connection:
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
     connection = sqlite3.connect(DB_PATH, timeout=30)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 30000")
-    connection.execute("PRAGMA journal_mode = WAL")
-    return connection
+    try:
+        connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute("PRAGMA journal_mode = WAL")
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def init_db() -> None:
