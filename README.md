@@ -13,8 +13,9 @@ ShortForge is a clean-room implementation inspired by the general workflow of AI
 - Exports in 9:16, 4:5, 1:1, and 16:9 using FFmpeg.
 - Burned-in captions plus downloadable SRT subtitle files.
 - Browser preview and MP4 download for each clip.
-- Per-clip trim edits, title overlays, caption position/size and custom caption text.
-- Optional project logo, background music mixed under original speech, and timed B-roll video overlays.
+- Responsive visual per-clip trim timeline with synchronized preview, editable timed words, and undo/redo.
+- Caption presets and per-word fade/pop animation, title and timed text overlays, fade-out transitions.
+- Optional project logo placement, original/music volume controls, and timed full-frame or picture-in-picture B-roll.
 - SQLite-backed project history with interrupted-job recovery.
 - Optional single-admin API key protection for non-local deployments.
 - Local storage and Docker deployment.
@@ -79,6 +80,7 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 - `POST /api/jobs` — multipart upload; fields: `file`, `clip_count`, `min_seconds`, `max_seconds`, `aspect_ratio`, `prompt`, `language`.
 - `GET /api/jobs` — jobs held by the current process.
 - `GET /api/jobs/{id}` — project status and generated clip metadata.
+- `GET /api/jobs/{id}/editor-data` — word timestamps used by the browser editor for caption edits.
 - `GET /api/jobs/{id}/timeline.fcpxml` — export selected source segments as an FCPXML timeline.
 - `DELETE /api/jobs/{id}` — delete a project and its files.
 - `GET /files/{job_id}/{filename}` — generated MP4 download.
@@ -86,14 +88,14 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 
 ## Current limitations
 
-This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. FCPXML export is a basic interchange timeline and should be checked on copies of projects before production use. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
+This is an early-stage product, not feature parity with a commercial editing platform. The browser editor works per generated clip: it supports visual trim handles, word text edits (retaining recognized word timing), caption presets and word animations, text overlays, end fades, audio levels, logo placement, and timed B-roll placement. It does not yet provide a free-form multitrack or transition-between-clips timeline. FCPXML export is a basic interchange timeline and should be checked on copies of projects before production use. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
 
 Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app is single-user and does not provide team workspaces or per-user data isolation. For a server deployment, set a long random `SHORTFORGE_API_KEY`; the browser login stores it in an HttpOnly cookie. Set `SHORTFORGE_COOKIE_SECURE=true` when serving through HTTPS. The Docker Compose port is bound to localhost by default. Do not expose this service over plain HTTP or share one API key among untrusted users.
 
 ## Roadmap
 
 1. Continuous subject tracking across frames, multiple speakers, and shot-aware reframing (current face anchoring is sampled/static).
-2. Full multitrack timeline with per-word caption editing, animations, transitions, brand kits, and reusable presets.
+2. Full multitrack timeline, transitions between clips, brand kits, and reusable presets.
 3. AI-generated B-roll, semantic scene/audio analysis, and model-backed highlight ranking.
 4. Multi-user accounts, team workspaces, roles, quotas, database migrations, Redis-backed job workers, and object storage.
 5. OAuth-based scheduling and publishing integrations with supported social platforms.
