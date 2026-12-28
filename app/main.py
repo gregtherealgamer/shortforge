@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ UPLOADS = STORAGE / "uploads"
 CLIPS = STORAGE / "clips"
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "2048")))
 SHORTFORGE_API_KEY = os.getenv("SHORTFORGE_API_KEY", "").strip()
+SHORTFORGE_COOKIE_SECURE = os.getenv("SHORTFORGE_COOKIE_SECURE", "false").lower() in {"1", "true", "yes"}
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 CLIP_FILE_RE = re.compile(r"^clip_\d{2}(?:_edited)?\.mp4$")
@@ -137,7 +138,7 @@ def resume_interrupted_jobs() -> None:
 
 @app.middleware("http")
 async def optional_api_key_auth(request, call_next):
-    public_paths = {"/api/health", "/api/auth"}
+    public_paths = {"/api/health", "/api/auth", "/api/auth/logout"}
     protected = (
         request.url.path.startswith("/api/")
         or request.url.path.startswith("/files/")
@@ -151,7 +152,7 @@ async def optional_api_key_auth(request, call_next):
 
 
 @app.post("/api/auth")
-async def login(payload: AuthPayload, response):
+async def login(payload: AuthPayload, response: Response):
     if not SHORTFORGE_API_KEY:
         return {"status": "disabled", "message": "API key authentication is not configured."}
     if not hmac.compare_digest(payload.api_key, SHORTFORGE_API_KEY):
@@ -160,7 +161,7 @@ async def login(payload: AuthPayload, response):
         key="shortforge_session",
         value=SHORTFORGE_API_KEY,
         httponly=True,
-        secure=False,
+        secure=SHORTFORGE_COOKIE_SECURE,
         samesite="lax",
         max_age=60 * 60 * 24 * 14,
         path="/",
