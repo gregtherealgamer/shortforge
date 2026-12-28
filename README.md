@@ -79,13 +79,14 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 - `POST /api/jobs` — multipart upload; fields: `file`, `clip_count`, `min_seconds`, `max_seconds`, `aspect_ratio`, `prompt`, `language`.
 - `GET /api/jobs` — jobs held by the current process.
 - `GET /api/jobs/{id}` — project status and generated clip metadata.
+- `GET /api/jobs/{id}/timeline.fcpxml` — export selected source segments as an FCPXML timeline.
 - `DELETE /api/jobs/{id}` — delete a project and its files.
 - `GET /files/{job_id}/{filename}` — generated MP4 download.
 - `GET /subtitles/{job_id}/{filename}` — generated SRT download.
 
 ## Current limitations
 
-This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
+This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. FCPXML export is a basic interchange timeline and should be checked on copies of projects before production use. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
 
 Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app is single-user and does not provide team workspaces or per-user data isolation. For a server deployment, set a long random `SHORTFORGE_API_KEY`; the browser login stores it in an HttpOnly cookie. Set `SHORTFORGE_COOKIE_SECURE=true` when serving through HTTPS. The Docker Compose port is bound to localhost by default. Do not expose this service over plain HTTP or share one API key among untrusted users.
 
