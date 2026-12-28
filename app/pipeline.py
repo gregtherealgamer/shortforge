@@ -2,19 +2,35 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 import subprocess
 import threading
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .scoring import Word, rank_windows, words_to_windows
 
 _MODEL = None
 _MODEL_LOCK = threading.Lock()
+Progress = Callable[[int, str], None]
 
 
-def _run(command: list[str], *, cwd: Path | None = None) -> str:
-    completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+def _notify(callback: Progress | None, value: int, message: str) -> None:
+    if callback:
+        callback(value, message)
+
+
+def _run(command: list[str], *, cwd: Path | None = None, timeout: int = 60 * 60) -> str:
+    try:
+        completed = subprocess.run(
+            command, cwd=cwd, capture_output=True, text=True, timeout=timeout
+        )
+    except FileNotFoundError as exc:
+        binary = command[0]
+        raise RuntimeError(f"Required program '{binary}' was not found. Install FFmpeg and FFprobe.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"Media command exceeded the {timeout}-second processing limit.") from exc
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "Unknown media tool error")[-1800:]
         raise RuntimeError(f"Media processing failed: {detail}")
@@ -77,13 +93,10 @@ def _fallback_windows(
             "start": 0.0, "end": duration, "text": "Video highlight", "score": 52,
             "reason": "Fallback time window (transcription unavailable)",
         }]
-    # Without speech recognition, spread windows across the full source.
-    count = max(1, min(limit, int((duration - min_seconds) // max(1, span - 1)) + 1))
-    if count == 1:
-        starts = [(duration - span) / 2]
-    else:
-        latest_start = max(0.0, duration - span)
-        starts = [latest_start * index / (count - 1) for index in range(count)]
+    latest_start = max(0.0, duration - span)
+    # Spread samples across the full timeline, preferring the requested count.
+    count = max(1, min(limit, int(duration // max(min_seconds, 1))))
+    starts = [latest_start * index / max(1, count - 1) for index in range(count)]
     return [
         {
             "start": start, "end": min(duration, start + span), "text": "Video highlight",
@@ -101,8 +114,19 @@ def _srt_time(seconds: float) -> str:
     return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
 
 
-def write_srt(words: list[Word], start: float, end: float, destination: Path) -> None:
-    visible = [word for word in words if word.end > start and word.start < end]
+def write_srt(
+    words: list[Word] | list[dict[str, Any]],
+    start: float,
+    end: float,
+    destination: Path,
+) -> None:
+    normalized = [
+        item if isinstance(item, Word) else Word(
+            float(item["start"]), float(item["end"]), str(item["text"])
+        )
+        for item in words
+    ]
+    visible = [word for word in normalized if word.end > start and word.start < end]
     lines: list[str] = []
     group: list[Word] = []
 
@@ -110,7 +134,7 @@ def write_srt(words: list[Word], start: float, end: float, destination: Path) ->
         first, last = items[0], items[-1]
         local_start = max(0.0, first.start - start)
         local_end = max(local_start + 0.15, min(end - start, last.end - start))
-        cue_number = len([line for line in lines if line == ""]) + 1
+        cue_number = (len(lines) // 4) + 1
         lines.extend([
             str(cue_number),
             f"{_srt_time(local_start)} --> {_srt_time(local_end)}",
@@ -126,44 +150,185 @@ def write_srt(words: list[Word], start: float, end: float, destination: Path) ->
             group = []
     if group:
         append_group(group)
-    destination.write_text("\n".join(lines), encoding="utf-8")
+    destination.write_text("\n".join(lines).rstrip() + ("\n" if lines else ""), encoding="utf-8")
 
 
-def _video_filter(aspect_ratio: str, subtitle_file: str | None) -> str:
-    sizes = {
-        "9:16": (1080, 1920),
-        "1:1": (1080, 1080),
-        "4:5": (1080, 1350),
-        "16:9": (1920, 1080),
-    }
-    width, height = sizes[aspect_ratio]
+def _face_center(source: Path, start: float, end: float) -> tuple[float, float] | None:
+    """Estimate a stable face anchor from sparse frames; optional OpenCV dependency."""
+    try:
+        import cv2  # type: ignore
+    except ImportError:
+        return None
+    capture = cv2.VideoCapture(str(source))
+    if not capture.isOpened():
+        return None
+    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+    cascade = cv2.CascadeClassifier(str(cascade_path))
+    centers_x: list[float] = []
+    centers_y: list[float] = []
+    try:
+        for timestamp in [start + (end - start) * fraction for fraction in (0.15, 0.3, 0.5, 0.7, 0.85)]:
+            capture.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
+            ok, frame = capture.read()
+            if not ok:
+                continue
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = cascade.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36)
+            )
+            if len(faces):
+                x, y, width, height = max(faces, key=lambda item: item[2] * item[3])
+                centers_x.append(float(x + width / 2))
+                centers_y.append(float(y + height / 2))
+    finally:
+        capture.release()
+    if not centers_x:
+        return None
+    return statistics.median(centers_x), statistics.median(centers_y)
+
+
+def _crop_filter(
+    source: Path,
+    start: float,
+    end: float,
+    source_width: int,
+    source_height: int,
+    aspect_ratio: str,
+    face_aware: bool = True,
+) -> str:
+    sizes = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
+    output_width, output_height = sizes[aspect_ratio]
+    target = output_width / output_height
+    source_ratio = source_width / max(1, source_height)
+    anchor = _face_center(source, start, end) if face_aware else None
+    if source_ratio >= target:
+        crop_height = source_height - (source_height % 2)
+        crop_width = int(crop_height * target) - (int(crop_height * target) % 2)
+        center_x = anchor[0] if anchor else source_width / 2
+        crop_x = max(0, min(source_width - crop_width, int(center_x - crop_width / 2)))
+        crop_y = 0
+    else:
+        crop_width = source_width - (source_width % 2)
+        crop_height = int(crop_width / target) - (int(crop_width / target) % 2)
+        center_y = anchor[1] if anchor else source_height / 2
+        crop_y = max(0, min(source_height - crop_height, int(center_y - crop_height / 2)))
+        crop_x = 0
+    return f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={output_width}:{output_height},setsar=1"
+
+
+def _escape_filter_path(path: str) -> str:
+    # Filter arguments need their own escaping layer (FFmpeg filtergraph syntax).
+    return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
+
+
+def _render_command(
+    source_path: Path,
+    output_path: Path,
+    start: float,
+    end: float,
+    aspect_ratio: str,
+    source_width: int,
+    source_height: int,
+    subtitle_path: Path | None,
+    caption_position: str,
+    caption_font_size: int,
+    title: str,
+    face_aware: bool = True,
+) -> list[str]:
+    output_dir = output_path.parent
     filters = [
-        f"scale={width}:{height}:force_original_aspect_ratio=increase",
-        f"crop={width}:{height}",
-        "setsar=1",
-    ]
-    if subtitle_file:
-        filters.append(
-            f"subtitles={subtitle_file}:force_style='FontName=Arial,FontSize=18,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,"
-            "Outline=2,Shadow=1,Alignment=2,MarginV=90'"
+        _crop_filter(
+            source_path, start, end, source_width, source_height, aspect_ratio, face_aware
         )
-    return ",".join(filters)
+    ]
+    if subtitle_path:
+        alignment = {"bottom": 2, "middle": 5, "top": 8}[caption_position]
+        margin = 85 if caption_position == "bottom" else 40
+        filters.append(
+            f"subtitles={_escape_filter_path(subtitle_path.name)}:"
+            f"force_style='FontName=Arial,FontSize={caption_font_size},"
+            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,"
+            f"Outline=2,Shadow=1,Alignment={alignment},MarginV={margin}'"
+        )
+    title_file = None
+    if title.strip():
+        title_file = output_dir / (output_path.stem + "_title.txt")
+        title_file.write_text(title.strip().replace("\r", " ").replace("\n", " "), encoding="utf-8")
+        filters.append(
+            f"drawtext=textfile={_escape_filter_path(title_file.name)}:"
+            "fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
+            "boxborderw=18:x=(w-text_w)/2:y=70"
+        )
+    return [
+        "ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source_path),
+        "-t", f"{end - start:.3f}", "-vf", ",".join(filters),
+        "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
+        "-preset", os.getenv("FFMPEG_PRESET", "veryfast"),
+        "-crf", os.getenv("FFMPEG_CRF", "22"),
+        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        str(output_path.name),
+    ]
+
+
+def render_clip(
+    source_path: Path,
+    output_path: Path,
+    start: float,
+    end: float,
+    aspect_ratio: str,
+    words: list[Word] | list[dict[str, Any]],
+    burn_captions: bool = True,
+    caption_position: str = "bottom",
+    caption_font_size: int = 18,
+    title: str = "",
+    face_aware: bool = True,
+) -> dict[str, Any]:
+    if not source_path.is_file():
+        raise RuntimeError("The original source video is missing.")
+    duration, source_width, source_height = probe_video(source_path)
+    if start < 0 or end <= start or end > duration + 0.1:
+        raise ValueError("Clip time range is outside the source video.")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    subtitle_path = None
+    subtitle_url = None
+    if burn_captions and words:
+        subtitle_path = output_path.with_suffix(".srt")
+        write_srt(words, start, end, subtitle_path)
+        subtitle_url = f"/subtitles/{output_path.parent.name}/{subtitle_path.name}"
+
+    command = _render_command(
+        source_path, output_path, start, end, aspect_ratio,
+        source_width, source_height, subtitle_path if subtitle_path and subtitle_path.stat().st_size else None,
+        caption_position, caption_font_size, title, face_aware,
+    )
+    _run(command, cwd=output_path.parent)
+    return {
+        "url": f"/files/{output_path.parent.name}/{output_path.name}",
+        "subtitle_url": subtitle_url,
+        "start": round(start, 2),
+        "end": round(end, 2),
+        "duration": round(end - start, 2),
+    }
 
 
 def process_video(
-    source_path: Path, job_id: str, output_dir: Path, options: dict[str, Any]
+    source_path: Path,
+    job_id: str,
+    output_dir: Path,
+    options: dict[str, Any],
+    progress_callback: Progress | None = None,
 ) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
+    _notify(progress_callback, 5, "Inspecting source video…")
     duration, width, height = probe_video(source_path)
+    _notify(progress_callback, 12, "Loading local speech recognition model…")
     words, transcript = transcribe(source_path, options.get("language", "auto"))
+    _notify(progress_callback, 48, "Finding and ranking highlight moments…")
 
     if words:
         candidates = words_to_windows(
-            words,
-            duration=duration,
-            min_seconds=options["min_seconds"],
-            max_seconds=options["max_seconds"],
+            words, duration=duration,
+            min_seconds=options["min_seconds"], max_seconds=options["max_seconds"],
             prompt=options.get("prompt", ""),
         )
         candidates = rank_windows(candidates, limit=options["clip_count"])
@@ -171,37 +336,30 @@ def process_video(
         candidates = _fallback_windows(
             duration, options["min_seconds"], options["max_seconds"], options["clip_count"]
         )
-
     if not candidates:
         raise RuntimeError(
-            "No suitable clips were found. Try a shorter minimum clip length or another video."
+            "No suitable clips were found. Try shorter clip lengths or a video with more speech."
         )
 
     results: list[dict[str, Any]] = []
     for index, candidate in enumerate(candidates, start=1):
         clip_name = f"clip_{index:02}.mp4"
-        subtitle_name = f"clip_{index:02}.srt"
-        subtitle_path = output_dir / subtitle_name
-        has_subtitles = bool(words)
-        if has_subtitles:
+        output_path = output_dir / clip_name
+        subtitle_path = output_dir / f"clip_{index:02}.srt"
+        if words:
             write_srt(words, candidate["start"], candidate["end"], subtitle_path)
-
-        video_filter = _video_filter(
-            options["aspect_ratio"], subtitle_name if has_subtitles else None
+        command = _render_command(
+            source_path, output_path, candidate["start"], candidate["end"],
+            options["aspect_ratio"], width, height,
+            subtitle_path if words and subtitle_path.stat().st_size else None,
+            "bottom", 18, "", True,
         )
-        command = [
-            "ffmpeg", "-y", "-ss", f"{candidate['start']:.3f}", "-i", str(source_path),
-            "-t", f"{candidate['end'] - candidate['start']:.3f}", "-vf", video_filter,
-            "-c:v", "libx264", "-preset", os.getenv("FFMPEG_PRESET", "veryfast"),
-            "-crf", os.getenv("FFMPEG_CRF", "22"), "-c:a", "aac", "-b:a", "160k",
-            "-movflags", "+faststart", clip_name,
-        ]
-        _run(command, cwd=output_dir)
+        _run(command, cwd=output_dir, timeout=60 * 60)
         results.append({
             "id": f"{job_id}-{index}",
             "filename": clip_name,
             "url": f"/files/{job_id}/{clip_name}",
-            "subtitle_url": f"/subtitles/{job_id}/{subtitle_name}" if has_subtitles else None,
+            "subtitle_url": f"/subtitles/{job_id}/{subtitle_path.name}" if words else None,
             "start": round(candidate["start"], 2),
             "end": round(candidate["end"], 2),
             "duration": round(candidate["end"] - candidate["start"], 2),
@@ -209,10 +367,13 @@ def process_video(
             "title": candidate.get("title") or candidate.get("text", "Highlight")[:72],
             "reason": candidate.get("reason", "Strong transcript signals"),
         })
+        pct = 55 + int(42 * index / len(candidates))
+        _notify(progress_callback, pct, f"Rendering clip {index} of {len(candidates)}…")
     return {
         "duration": round(duration, 2),
         "width": width,
         "height": height,
         "transcript": transcript,
+        "transcript_words": [asdict(word) for word in words],
         "clips": results,
     }
