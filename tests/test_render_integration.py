@@ -3,7 +3,8 @@ import subprocess
 
 import pytest
 
-from app.pipeline import render_clip
+from app.pipeline import process_video, render_clip
+from app.scoring import Word
 
 
 pytestmark = pytest.mark.skipif(
@@ -73,3 +74,47 @@ def test_render_trim_crop_title_logo_captions_broll_and_music(tmp_path):
     assert float(metadata["format"]["duration"]) <= 2.2
     video = next(stream for stream in metadata["streams"] if "width" in stream)
     assert (video["width"], video["height"]) == (1080, 1920)
+
+
+def test_full_video_job_from_transcript_to_generated_short(tmp_path, monkeypatch):
+    import app.pipeline as pipeline
+
+    source = tmp_path / "long_source.mp4"
+    output_dir = tmp_path / "generated"
+    run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=24:duration=12",
+        "-f", "lavfi", "-i", "sine=frequency=330:duration=12",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(source),
+    ])
+    transcript_words = [
+        Word(index * 0.5 + 0.2, index * 0.5 + 0.48,
+             ("Why" if index == 0 else f"word{index}") + ("." if index == 19 else ""))
+        for index in range(20)
+    ]
+    monkeypatch.setattr(
+        pipeline, "transcribe",
+        lambda *_args: (transcript_words, "Why " + " ".join(word.text for word in transcript_words[1:])),
+    )
+    monkeypatch.setattr(pipeline, "_audio_energy_by_second", lambda _source: [100.0] * 12)
+
+    progress = []
+    result = process_video(
+        source_path=source,
+        job_id="abc123abc123",
+        output_dir=output_dir,
+        options={
+            "clip_count": 1,
+            "min_seconds": 8,
+            "max_seconds": 10,
+            "aspect_ratio": "9:16",
+            "prompt": "important",
+            "language": "en",
+        },
+        progress_callback=lambda value, message: progress.append((value, message)),
+    )
+    assert len(result["clips"]) == 1
+    assert result["transcript_words"]
+    assert (output_dir / "clip_01.mp4").is_file()
+    assert (output_dir / "clip_01.srt").is_file()
+    assert progress[0][0] == 5
+    assert progress[-1][0] >= 90
