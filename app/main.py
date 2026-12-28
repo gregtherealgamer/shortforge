@@ -52,6 +52,7 @@ class ClipEdit(BaseModel):
     caption_position: Literal["top", "middle", "bottom"] = "bottom"
     caption_font_size: int = Field(default=18, ge=12, le=48)
     title: str = Field(default="", max_length=100)
+    music_volume: float = Field(default=0.18, ge=0.0, le=1.0)
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -256,6 +257,9 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
             caption_position=edit.caption_position,
             caption_font_size=edit.caption_font_size,
             title=edit.title,
+            logo_path=Path(job["logo_path"]) if job.get("logo_path") else None,
+            music_path=Path(job["music_path"]) if job.get("music_path") else None,
+            music_volume=edit.music_volume,
         )
     except Exception as exc:
         logging.exception("Clip edit failed for %s/%s", job_id, clip_number)
@@ -267,6 +271,77 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
     clip["edit_settings"]["end"] = end
     save_job(job)
     return {"clip": clip, "edited": rendered}
+
+
+@app.post("/api/jobs/{job_id}/logo")
+async def upload_logo(job_id: str, file: UploadFile = File(...)) -> dict[str, str]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job or job["status"] != "completed":
+        raise HTTPException(409, "A completed project is required before adding a logo.")
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(415, "Logo must be a PNG, JPG, or WEBP image.")
+    signature = await file.read(16)
+    valid = (
+        signature.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
+        or signature.startswith(b"\\xff\\xd8\\xff")
+        or (signature.startswith(b"RIFF") and signature[8:12] == b"WEBP")
+    )
+    if not valid:
+        raise HTTPException(415, "The uploaded logo is not a supported image file.")
+    destination = UPLOADS / f"{job_id}_logo{extension}"
+    total = len(signature)
+    try:
+        with destination.open("wb") as output:
+            output.write(signature)
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > 10 * 1024 * 1024:
+                    raise HTTPException(413, "Logo must be 10 MB or smaller.")
+                output.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    with _jobs_lock:
+        job["logo_path"] = str(destination)
+        save_job(job)
+    return {"status": "ok", "message": "Logo saved for future clip renders."}
+
+
+@app.post("/api/jobs/{job_id}/music")
+async def upload_music(job_id: str, file: UploadFile = File(...)) -> dict[str, str]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job or job["status"] != "completed":
+        raise HTTPException(409, "A completed project is required before adding music.")
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}:
+        raise HTTPException(415, "Music must be MP3, WAV, M4A, AAC, OGG, or FLAC.")
+    destination = UPLOADS / f"{job_id}_music{extension}"
+    total = 0
+    try:
+        with destination.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > 100 * 1024 * 1024:
+                    raise HTTPException(413, "Music file must be 100 MB or smaller.")
+                output.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "The uploaded music file is empty.")
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    with _jobs_lock:
+        job["music_path"] = str(destination)
+        save_job(job)
+    return {"status": "ok", "message": "Background music saved for future clip renders."}
 
 
 @app.get("/files/{job_id}/{filename}")
