@@ -10,5 +10,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
+      - name: Check browser JavaScript syntax
+        run: python -c "from pathlib import Path; page=Path('app/static/index.html').read_text(); Path('/tmp/shortforge.js').write_text(page.split('<script>',1)[1].split('</script>',1)[0])" && node --check /tmp/shortforge.js
+      - name: Build Docker image
+        run: docker build -t shortforge:ci .
