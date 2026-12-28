@@ -8,6 +8,8 @@ services:
     environment:
       STORAGE_DIR: /srv/storage
       DATABASE_PATH: /srv/storage/shortforge.sqlite3
+      SHORTFORGE_API_KEY: ${SHORTFORGE_API_KEY:-}
+      SHORTFORGE_COOKIE_SECURE: ${SHORTFORGE_COOKIE_SECURE:-false}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
       WORKERS: ${WORKERS:-1}
       WHISPER_MODEL: ${WHISPER_MODEL:-small}
