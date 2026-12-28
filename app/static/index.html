@@ -67,11 +67,12 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display
 <script>
 const $ = id => document.getElementById(id);
 let selectedFile = null, activeJob = null, pollTimer = null;
+let authRequired = false, authenticated = true;
 const drop = $("drop"), fileInput = $("file");
 async function checkAuthentication(){
  try{
   const response=await fetch("/api/health"),health=await response.json();
-  if(health.auth_required){$("authPanel").style.display="block";$("run").disabled=true;}
+  if(health.auth_required){authRequired=true;authenticated=false;$("authPanel").style.display="block";$("run").disabled=true;}
  }catch(_error){}
 }
 $("loginButton").addEventListener("click",async()=>{
@@ -81,7 +82,7 @@ $("loginButton").addEventListener("click",async()=>{
  try{
   const response=await fetch("/api/auth",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({api_key:key})});
   const data=await response.json();if(!response.ok)throw new Error(data.detail||"Sign-in failed.");
-  $("authPanel").style.display="none";$("run").disabled=!selectedFile;$("authMessage").textContent="Signed in.";
+  authenticated=true;$("authPanel").style.display="none";$("run").disabled=!selectedFile;$("authMessage").textContent="Signed in.";
  }catch(error){$("authMessage").textContent=error.message;}
  finally{$("loginButton").disabled=false;}
 });
@@ -91,7 +92,7 @@ fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
 ["dragenter","dragover"].forEach(name => drop.addEventListener(name, e => {e.preventDefault();drop.classList.add("drag")}));
 ["dragleave","drop"].forEach(name => drop.addEventListener(name, e => {e.preventDefault();drop.classList.remove("drag")}));
 drop.addEventListener("drop", e => setFile(e.dataTransfer.files[0]));
-function setFile(file){if(!file)return;if(!file.type.startsWith("video/")&&!/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(file.name)){alert("Choose a supported video file.");return;}selectedFile=file;$("fileName").textContent=`Selected · ${file.name} · ${(file.size/1024/1024).toFixed(1)} MB`;$("run").disabled=false;}
+function setFile(file){if(!file)return;if(!file.type.startsWith("video/")&&!/\.(mp4|mov|mkv|webm|m4v|avi)$/i.test(file.name)){alert("Choose a supported video file.");return;}selectedFile=file;$("fileName").textContent=`Selected · ${file.name} · ${(file.size/1024/1024).toFixed(1)} MB`;$("run").disabled=authRequired&&!authenticated;}
 $("run").addEventListener("click", startJob);
 async function startJob(){
  if(!selectedFile)return;clearTimeout(pollTimer);activeJob=null;
