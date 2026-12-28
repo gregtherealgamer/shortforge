@@ -9,7 +9,7 @@ ShortForge is a clean-room implementation inspired by the general workflow of AI
 - Upload common video formats (MP4, MOV, MKV, WEBM, M4V, AVI).
 - Local speech-to-text with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), including word timestamps and language selection.
 - Candidate clip windows built around transcript/sentence boundaries.
-- Transparent editorial ranking using hooks, emotional terms, questions, numbers, speech density, and optional prompt-term matches. This is **not** a prediction of reach or virality.
+- Transparent editorial ranking using hooks, emotional terms, questions, numbers, speech density, optional prompt-term matches, and a local audio-energy signal. This is **not** a prediction of reach or virality.
 - Exports in 9:16, 4:5, 1:1, and 16:9 using FFmpeg.
 - Burned-in captions plus downloadable SRT subtitle files.
 - Browser preview and MP4 download for each clip.
