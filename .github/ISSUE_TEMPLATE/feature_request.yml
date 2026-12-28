@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a focused improvement to ShortForge.
+title: "feature: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your workflow and where you get stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Upload and processing, Transcription and captions, Clip selection and ranking, Reframing and export, Editing UI, Installation and deployment, Documentation, Other]
+    validations:
+      required: true
