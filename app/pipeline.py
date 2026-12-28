@@ -359,7 +359,7 @@ def write_custom_srt(text: str, duration: float, destination: Path) -> None:
         destination.write_text("", encoding="utf-8")
         return
     destination.write_text(
-        f"1\\n00:00:00,000 --> {_srt_time(duration)}\\n{clean}\\n",
+        f"1\n00:00:00,000 --> {_srt_time(duration)}\n{clean}\n",
         encoding="utf-8",
     )
 
