@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from .pipeline import process_video, render_clip
 from .exports import build_fcpxml
+from .integrations.oauth import router as integrations_router
 from .storage import delete_job as db_delete_job
 from .storage import get_job, list_jobs as db_list_jobs, recover_interrupted_jobs, save_job
 
@@ -43,6 +44,7 @@ app = FastAPI(
     description="A local-first, open-source long-video-to-shorts studio",
 )
 app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
+app.include_router(integrations_router)
 
 _jobs_lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=max(1, int(os.getenv("WORKERS", "1"))))
