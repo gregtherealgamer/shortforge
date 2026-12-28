@@ -30,12 +30,23 @@ def build_fcpxml(job: dict[str, Any]) -> str:
 
     root = ET.Element("fcpxml", {"version": "1.10"})
     resources = ET.SubElement(root, "resources")
-    fmt = ET.SubElement(resources, "format", {
+    ET.SubElement(resources, "format", {
         "id": "r1",
         "name": f"ShortForge_{width}x{height}_30p",
         "frameDuration": "1/30s",
         "width": str(width),
         "height": str(height),
+        "colorSpace": "1-1-1 (Rec. 709)",
+    })
+    source_dimensions = job.get("video", {})
+    source_width = int(source_dimensions.get("width") or width)
+    source_height = int(source_dimensions.get("height") or height)
+    ET.SubElement(resources, "format", {
+        "id": "r2",
+        "name": f"ShortForge_Source_{source_width}x{source_height}",
+        "frameDuration": "1/30s",
+        "width": str(source_width),
+        "height": str(source_height),
         "colorSpace": "1-1-1 (Rec. 709)",
     })
     asset = ET.SubElement(resources, "asset", {
@@ -46,7 +57,7 @@ def build_fcpxml(job: dict[str, Any]) -> str:
         "duration": _seconds(duration),
         "hasVideo": "1",
         "hasAudio": "1",
-        "format": "r1",
+        "format": "r2",
     })
     ET.SubElement(asset, "media-rep", {
         "kind": "original-media",
@@ -84,7 +95,6 @@ def build_fcpxml(job: dict[str, Any]) -> str:
             "offset": _seconds(offset),
             "start": _seconds(clip_start),
             "duration": _seconds(clip_duration),
-            "format": "r1",
         })
         offset += clip_duration
 
