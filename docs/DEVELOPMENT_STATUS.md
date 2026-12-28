@@ -6,8 +6,9 @@ ShortForge is an actively developed, local-first MVP. This file distinguishes im
 
 - Local upload with file-size and extension checks.
 - faster-whisper transcription with word timestamps.
-- Transcript-window selection and explainable heuristic scoring.
-- Optional audio-energy bonus before top-N selection.
+- Sentence-aligned highlight selection with explainable text-signal score breakdowns and configurable weights.
+- Duplicate suppression by overlap and transcript similarity; short speech-centered boundary padding.
+- FFmpeg scene-change analysis, audio energy/emphasis cues, and optional local semantic, emotion, and speaker models.
 - FFmpeg exports in 9:16, 4:5, 1:1 and 16:9.
 - SRT captions, editable replacement caption text, title overlays and trim ranges.
 - Optional logo overlays, background music mixed under source audio, and timed user-supplied B-roll.
@@ -19,9 +20,9 @@ ShortForge is an actively developed, local-first MVP. This file distinguishes im
 
 ## In progress / not production-complete
 
-- Continuous face/person tracking, active-speaker identification, and shot-aware reframing.
+- Continuous face/person tracking, speaker-conditioned editing, and shot-aware reframing.
 - Full multitrack timeline, word-by-word caption editor, transitions, animations and reusable brand kits.
-- AI-generated B-roll and model-backed visual/audio scene understanding.
+- AI-generated B-roll and deeper visual/audio scene understanding beyond cut detection and optional model signals.
 - Real multilingual translation, TTS dubbing, voice alignment and lip-sync.
 - Official OAuth integrations for scheduling and publishing to social platforms.
 - Multi-user accounts, teams, workspace roles, quotas and tenant-level isolation.
@@ -30,4 +31,4 @@ ShortForge is an actively developed, local-first MVP. This file distinguishes im
 
 ## Validation notes
 
-CI can validate synthetic media renders and code-level behavior. It cannot prove highlight quality, face tracking quality, captions accuracy, or performance across every user device and video type. Real-world sample testing is still needed. Do not use private or unlicensed source media for testing.
+CI can validate synthetic media renders and code-level behavior. The synthetic scene benchmark is automated. Quality benchmarking on licensed footage remains opt-in because redistributing source media is not appropriate: use a licensed local sample and human-labeled highlight ranges for project-specific evaluation. CI cannot prove highlight quality, captions accuracy, or performance across every device and video type. Do not use private or unlicensed source media for testing.

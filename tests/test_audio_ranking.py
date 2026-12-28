@@ -1,4 +1,10 @@
-from app.pipeline import _apply_audio_energy, write_custom_srt
+from app.pipeline import (
+    _apply_audio_energy,
+    _apply_audio_emotions,
+    _apply_scene_changes,
+    _apply_speaker_turns,
+    write_custom_srt,
+)
 
 
 def test_audio_energy_bonus_rewards_louder_candidate():
@@ -40,3 +46,40 @@ def test_audio_energy_can_change_the_selected_top_clip():
     ]
     _apply_audio_energy(candidates, [10, 10, 20, 20, 100, 100])
     assert rank_windows(candidates, limit=1)[0]["start"] == 4.0
+
+
+def test_audio_dynamics_adds_explainable_emphasis():
+    candidates = [
+        {"start": 0.0, "end": 3.0, "score": 60, "reason": "Good"},
+        {"start": 3.0, "end": 6.0, "score": 60, "reason": "Good"},
+    ]
+    _apply_audio_energy(candidates, [30, 30, 30, 5, 60, 5])
+    assert candidates[1]["audio_emphasis_bonus"] > candidates[0]["audio_emphasis_bonus"]
+    assert "vocal emphasis" in candidates[1]["reason"]
+
+
+def test_scene_changes_and_speaker_turns_add_transparent_signals():
+    candidates = [
+        {"start": 0.0, "end": 10.0, "score": 60, "reason": "Good"},
+        {"start": 20.0, "end": 30.0, "score": 60, "reason": "Good"},
+    ]
+    _apply_scene_changes(candidates, [5.0, 25.0])
+    _apply_speaker_turns(candidates, [(2.0, 4.0, "A"), (5.0, 8.0, "B")])
+    assert candidates[0]["scene_change_count"] == 1
+    assert candidates[0]["speaker_count"] == 2
+    assert candidates[0]["score"] > candidates[1]["score"]
+    assert "multi-speaker" in candidates[0]["reason"]
+
+
+def test_audio_emotion_model_signal_is_optional_and_explainable():
+    candidates = [
+        {"start": 0.0, "end": 5.0, "score": 60, "reason": "Good"},
+        {"start": 5.0, "end": 10.0, "score": 60, "reason": "Good"},
+    ]
+    _apply_audio_emotions(candidates, [
+        {"label": "excited", "confidence": 0.9},
+        {"label": "neutral", "confidence": 0.99},
+    ])
+    assert candidates[0]["score"] > candidates[1]["score"]
+    assert candidates[1]["audio_emotion_bonus"] == 0
+    assert "audio emotion cue: excited" in candidates[0]["reason"]
