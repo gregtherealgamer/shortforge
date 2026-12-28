@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import re
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,7 @@ STORAGE = Path(os.getenv("STORAGE_DIR", ROOT / "storage")).resolve()
 UPLOADS = STORAGE / "uploads"
 CLIPS = STORAGE / "clips"
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "2048")))
+SHORTFORGE_API_KEY = os.getenv("SHORTFORGE_API_KEY", "").strip()
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
 CLIP_FILE_RE = re.compile(r"^clip_\d{2}(?:_edited)?\.mp4$")
@@ -42,6 +44,10 @@ app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="stati
 
 _jobs_lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=max(1, int(os.getenv("WORKERS", "1"))))
+
+
+class AuthPayload(BaseModel):
+    api_key: str = Field(min_length=1, max_length=512)
 
 
 class ClipEdit(BaseModel):
@@ -129,6 +135,45 @@ def resume_interrupted_jobs() -> None:
         _executor.submit(_run_job, job_id)
 
 
+@app.middleware("http")
+async def optional_api_key_auth(request, call_next):
+    public_paths = {"/api/health", "/api/auth"}
+    protected = (
+        request.url.path.startswith("/api/")
+        or request.url.path.startswith("/files/")
+        or request.url.path.startswith("/subtitles/")
+    )
+    if SHORTFORGE_API_KEY and protected and request.url.path not in public_paths:
+        cookie = request.cookies.get("shortforge_session", "")
+        if not cookie or not hmac.compare_digest(cookie, SHORTFORGE_API_KEY):
+            return JSONResponse({"detail": "Authentication required. Sign in with your ShortForge API key."}, status_code=401)
+    return await call_next(request)
+
+
+@app.post("/api/auth")
+async def login(payload: AuthPayload, response):
+    if not SHORTFORGE_API_KEY:
+        return {"status": "disabled", "message": "API key authentication is not configured."}
+    if not hmac.compare_digest(payload.api_key, SHORTFORGE_API_KEY):
+        raise HTTPException(401, "Invalid API key.")
+    response.set_cookie(
+        key="shortforge_session",
+        value=SHORTFORGE_API_KEY,
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 14,
+        path="/",
+    )
+    return {"status": "ok"}
+
+
+@app.post("/api/auth/logout")
+async def logout(response):
+    response.delete_cookie("shortforge_session", path="/")
+    return {"status": "ok"}
+
+
 @app.get("/")
 async def home() -> FileResponse:
     return FileResponse(ROOT / "app" / "static" / "index.html")
@@ -136,7 +181,7 @@ async def home() -> FileResponse:
 
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "name": "ShortForge", "version": "0.2.0"}
+    return {"status": "ok", "name": "ShortForge", "version": "0.2.0", "auth_required": bool(SHORTFORGE_API_KEY)}
 
 
 @app.post("/api/jobs")
