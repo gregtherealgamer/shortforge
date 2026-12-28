@@ -234,6 +234,9 @@ def _render_command(
     caption_font_size: int,
     title: str,
     face_aware: bool = True,
+    logo_path: Path | None = None,
+    music_path: Path | None = None,
+    music_volume: float = 0.18,
 ) -> list[str]:
     output_dir = output_path.parent
     filters = [
@@ -259,15 +262,66 @@ def _render_command(
             "fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
             "boxborderw=18:x=(w-text_w)/2:y=70"
         )
-    return [
-        "ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source_path),
-        "-t", f"{end - start:.3f}", "-vf", ",".join(filters),
-        "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
+    command = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source_path)]
+    logo_index = None
+    music_index = None
+    if logo_path:
+        logo_index = 1
+        command.extend(["-loop", "1", "-i", str(logo_path)])
+    if music_path:
+        music_index = 1 + (1 if logo_path else 0)
+        command.extend(["-stream_loop", "-1", "-i", str(music_path)])
+    command.extend(["-t", f"{end - start:.3f}"])
+
+    complex_parts: list[str] = []
+    if logo_path:
+        complex_parts.append(f"[0:v]{','.join(filters)}[base]")
+        complex_parts.append(f"[{logo_index}:v]scale=220:-1[logo]")
+        complex_parts.append("[base][logo]overlay=W-w-36:H-h-36:shortest=1[vout]")
+    if music_path:
+        # Keep original speech when present; fall back to the supplied music track
+        # for source videos that have no audio stream.
+        probe = _run([
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=codec_type", "-of", "json", str(source_path),
+        ])
+        has_source_audio = bool(json.loads(probe).get("streams"))
+        if has_source_audio:
+            complex_parts.append("[0:a:0]volume=1.0[original_audio]")
+            complex_parts.append(
+                f"[{music_index}:a:0]volume={max(0.0, min(1.0, music_volume)):.3f},"
+                f"atrim=duration={end - start:.3f}[background_audio]"
+            )
+            complex_parts.append(
+                "[original_audio][background_audio]amix=inputs=2:duration=first:"
+                "dropout_transition=2[aout]"
+            )
+        else:
+            complex_parts.append(
+                f"[{music_index}:a:0]volume={max(0.0, min(1.0, music_volume)):.3f},"
+                f"atrim=duration={end - start:.3f}[aout]"
+            )
+
+    if complex_parts:
+        if not logo_path:
+            complex_parts.insert(0, f"[0:v]{','.join(filters)}[vout]")
+        command.extend(["-filter_complex", ";".join(complex_parts)])
+        command.extend(["-map", "[vout]"])
+        if music_path:
+            command.extend(["-map", "[aout]"])
+        else:
+            command.extend(["-map", "0:a?"])
+    else:
+        command.extend(["-vf", ",".join(filters), "-map", "0:v:0", "-map", "0:a?"])
+
+    command.extend([
+        "-c:v", "libx264",
         "-preset", os.getenv("FFMPEG_PRESET", "veryfast"),
         "-crf", os.getenv("FFMPEG_CRF", "22"),
         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
         str(output_path.name),
-    ]
+    ])
+    return command
 
 
 def render_clip(
@@ -282,6 +336,9 @@ def render_clip(
     caption_font_size: int = 18,
     title: str = "",
     face_aware: bool = True,
+    logo_path: Path | None = None,
+    music_path: Path | None = None,
+    music_volume: float = 0.18,
 ) -> dict[str, Any]:
     if not source_path.is_file():
         raise RuntimeError("The original source video is missing.")
@@ -300,6 +357,7 @@ def render_clip(
         source_path, output_path, start, end, aspect_ratio,
         source_width, source_height, subtitle_path if subtitle_path and subtitle_path.stat().st_size else None,
         caption_position, caption_font_size, title, face_aware,
+        logo_path=logo_path, music_path=music_path, music_volume=music_volume,
     )
     _run(command, cwd=output_path.parent)
     return {
