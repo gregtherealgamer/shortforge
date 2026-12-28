@@ -1,0 +1,2 @@
+# Optional OAuth token encryption support. Install only when enabling integrations.
+cryptography>=42,<47

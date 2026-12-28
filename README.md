@@ -63,6 +63,10 @@ Copy `.env.example` to `.env` before using Docker Compose.
 
 The default CPU configuration favors compatibility over speed. GPU acceleration requires a compatible NVIDIA runtime and matching CTranslate2 install. Docker installs optional OpenCV support for face-aware per-clip crop anchoring. For local Python installs, use `pip install -r requirements-reframe.txt` to enable it.
 
+## Optional integrations
+
+ShortForge includes an OAuth connection foundation for YouTube, TikTok, Instagram Reels, Google Drive, and Google Cloud Translation. Integration code and encrypted-token support are optional; setup, security requirements, and current limitations are documented in [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). Provider API operations—including publishing, file transfer, translation, and dubbing—are not implemented yet.
+
 ## Processing pipeline
 
 1. FFprobe reads the video's duration and dimensions.
@@ -76,6 +80,10 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 ## API
 
 - `GET /api/health` — health check.
+- `GET /api/integrations` — list supported integration adapters and connection status.
+- `POST /api/integrations/{provider}/authorize` — start an OAuth connection.
+- `GET /api/integrations/oauth/callback` — OAuth callback; stores encrypted tokens.
+- `DELETE /api/integrations/{provider}` — remove a locally stored connection.
 - `POST /api/jobs` — multipart upload; fields: `file`, `clip_count`, `min_seconds`, `max_seconds`, `aspect_ratio`, `prompt`, `language`.
 - `GET /api/jobs` — jobs held by the current process.
 - `GET /api/jobs/{id}` — project status and generated clip metadata.
@@ -96,8 +104,8 @@ Projects and job results are persisted in SQLite and interrupted jobs are re-que
 2. Full multitrack timeline with per-word caption editing, animations, transitions, brand kits, and reusable presets.
 3. AI-generated B-roll, semantic scene/audio analysis, and model-backed highlight ranking.
 4. Multi-user accounts, team workspaces, roles, quotas, database migrations, Redis-backed job workers, and object storage.
-5. OAuth-based scheduling and publishing integrations with supported social platforms.
-6. Translation, voice dubbing/lip-sync providers, and NLE interchange formats (Premiere/Resolve).
+5. Provider API operations for the optional OAuth integration foundation.
+6. OAuth-capable voice-dubbing provider selection, translation, and NLE interchange formats (Premiere/Resolve).
 
 ## Contributing
 
