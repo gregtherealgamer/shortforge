@@ -13,7 +13,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-Install FFmpeg and FFprobe first. To test the optional face-aware crop path locally:
+Install FFmpeg and FFprobe first. To enable optional CPU face/person tracking locally:
 
 ```bash
 pip install -r requirements-reframe.txt
@@ -27,5 +27,6 @@ pip install -r requirements-reframe.txt
 - Long uploads, interrupted processing, storage cleanup and server restart recovery.
 - B-roll and logo inputs with unusual aspect ratios.
 - Correct crop, subtitles and audio sync in exported MP4 files.
+- Dynamic crop interpolation and centered fallback when optional OpenCV is missing or detects no subjects.
 
 Please do not include real creator media in automated tests. Use generated/synthetic test patterns wherever possible.

@@ -222,38 +222,279 @@ def write_srt(
     destination.write_text("\n".join(lines).rstrip() + ("\n" if lines else ""), encoding="utf-8")
 
 
-def _face_center(source: Path, start: float, end: float) -> tuple[float, float] | None:
-    """Estimate a stable face anchor from sparse frames; optional OpenCV dependency."""
+def _smooth_track(
+    points: list[tuple[float, float, float]],
+    source_width: int,
+    source_height: int,
+    alpha: float = 0.35,
+) -> list[tuple[float, float, float]]:
+    if not points:
+        return []
+    smoothed = [points[0]]
+    for timestamp, x, y in points[1:]:
+        _, previous_x, previous_y = smoothed[-1]
+        smoothed.append((
+            timestamp,
+            max(0.0, min(source_width, previous_x + alpha * (x - previous_x))),
+            max(0.0, min(source_height, previous_y + alpha * (y - previous_y))),
+        ))
+    return smoothed
+
+
+def _select_subject_center(
+    visible: list[int],
+    positions: dict[int, tuple[float, float]],
+    tracks: dict[int, dict[str, Any]],
+    active_track: int | None,
+    crop_width: int,
+    crop_height: int,
+) -> tuple[float, float]:
+    centers = [positions[track_id] for track_id in visible]
+    xs = [center[0] for center in centers]
+    ys = [center[1] for center in centers]
+    fits_crop = (
+        max(xs) - min(xs) <= crop_width * 0.8
+        and max(ys) - min(ys) <= crop_height * 0.8
+    )
+    if fits_crop:
+        return sum(xs) / len(xs), sum(ys) / len(ys)
+    selected = active_track if active_track in visible else max(
+        visible, key=lambda track_id: tracks[track_id]["area"]
+    )
+    return positions[selected]
+
+
+def _track_subjects(
+    source: Path,
+    start: float,
+    end: float,
+    source_width: int,
+    source_height: int,
+    crop_width: int,
+    crop_height: int,
+    audio_energy_by_second: list[float] | None = None,
+) -> list[tuple[float, float, float]]:
+    """Track faces and people at low resolution, returning clip-relative subject centers."""
     try:
         import cv2  # type: ignore
+        import numpy as np
     except ImportError:
-        return None
+        return []
+
     capture = cv2.VideoCapture(str(source))
     if not capture.isOpened():
-        return None
-    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-    cascade = cv2.CascadeClassifier(str(cascade_path))
-    centers_x: list[float] = []
-    centers_y: list[float] = []
+        capture.release()
+        return []
+
+    cascade = cv2.CascadeClassifier(
+        str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
+    )
+    if cascade.empty():
+        capture.release()
+        return []
+
+    hog = cv2.HOGDescriptor()
+    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+    max_width = 480
+    scale = min(1.0, max_width / max(1, source_width))
+    sample_interval = 0.5
+    sample_count = max(1, int((end - start) / sample_interval) + 1)
+    sample_times = [min(end, start + index * sample_interval) for index in range(sample_count)]
+    if sample_times[-1] < end:
+        sample_times.append(end)
+    tracks: dict[int, dict[str, Any]] = {}
+    next_track_id = 0
+    previous_gray = None
+    frame_positions: list[dict[int, tuple[float, float]]] = []
+
     try:
-        for timestamp in [start + (end - start) * fraction for fraction in (0.15, 0.3, 0.5, 0.7, 0.85)]:
+        for sample_index, timestamp in enumerate(sample_times):
             capture.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
             ok, frame = capture.read()
             if not ok:
+                frame_positions.append({})
                 continue
+            if scale < 1:
+                frame = cv2.resize(frame, (round(source_width * scale), round(source_height * scale)))
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = cascade.detectMultiScale(
-                gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36)
-            )
-            if len(faces):
-                x, y, width, height = max(faces, key=lambda item: item[2] * item[3])
-                centers_x.append(float(x + width / 2))
-                centers_y.append(float(y + height / 2))
+            faces = [
+                (int(x), int(y), int(w), int(h), "face")
+                for x, y, w, h in cascade.detectMultiScale(
+                    gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24)
+                )
+            ]
+            people: list[tuple[int, int, int, int, str]] = []
+            if sample_index % 4 == 0:
+                found, _weights = hog.detectMultiScale(
+                    gray, winStride=(8, 8), padding=(8, 8), scale=1.05
+                )
+                for x, y, w, h in found:
+                    if not any(x <= fx + fw / 2 <= x + w and y <= fy + fh / 2 <= y + h
+                               for fx, fy, fw, fh, _kind in faces):
+                        people.append((int(x), int(y), int(w), int(h), "person"))
+            detections = faces + people
+
+            predicted: dict[int, tuple[float, float]] = {}
+            if previous_gray is not None and tracks:
+                track_ids = list(tracks)
+                points = [
+                    [[tracks[track_id]["center"][0] * scale,
+                      tracks[track_id]["center"][1] * scale]]
+                    for track_id in track_ids
+                ]
+                flowed, status, _errors = cv2.calcOpticalFlowPyrLK(
+                    previous_gray, gray, np.float32(points), None
+                )
+                if flowed is not None and status is not None:
+                    for track_id, point, valid in zip(track_ids, flowed, status):
+                        if valid[0]:
+                            predicted[track_id] = (
+                                float(point[0][0]) / scale, float(point[0][1]) / scale
+                            )
+
+            positions: dict[int, tuple[float, float]] = {}
+            unmatched_tracks = set(tracks)
+            for x, y, box_width, box_height, kind in detections:
+                center = ((x + box_width / 2) / scale, (y + box_height / 2) / scale)
+                threshold = max(72.0, 0.12 * (source_width**2 + source_height**2) ** 0.5)
+                candidate_id = min(
+                    unmatched_tracks,
+                    key=lambda track_id: (
+                        (predicted.get(track_id, tracks[track_id]["center"])[0] - center[0]) ** 2
+                        + (predicted.get(track_id, tracks[track_id]["center"])[1] - center[1]) ** 2
+                    ),
+                    default=None,
+                )
+                if candidate_id is not None:
+                    old_center = predicted.get(candidate_id, tracks[candidate_id]["center"])
+                    distance = ((old_center[0] - center[0]) ** 2 + (old_center[1] - center[1]) ** 2) ** 0.5
+                    if distance > threshold:
+                        candidate_id = None
+                if candidate_id is None:
+                    candidate_id = next_track_id
+                    next_track_id += 1
+                    tracks[candidate_id] = {
+                        "center": center, "kind": kind, "area": box_width * box_height,
+                        "observations": 0, "mouth_activity": 0.0, "mouth_samples": 0,
+                        "previous_mouth": None,
+                    }
+                else:
+                    unmatched_tracks.discard(candidate_id)
+                track = tracks[candidate_id]
+                track["center"] = center
+                track["kind"] = kind
+                track["area"] = max(track["area"], box_width * box_height)
+                track["observations"] += 1
+                positions[candidate_id] = center
+                if kind == "face":
+                    mouth = gray[
+                        min(gray.shape[0], y + int(box_height * 0.55)):
+                        min(gray.shape[0], y + box_height),
+                        x:min(gray.shape[1], x + box_width),
+                    ]
+                    if mouth.size:
+                        mouth = cv2.resize(mouth, (32, 16))
+                        old_mouth = track["previous_mouth"]
+                        if old_mouth is not None:
+                            motion = float(cv2.absdiff(mouth, old_mouth).mean())
+                            energy_index = max(0, int(timestamp))
+                            energy = (
+                                audio_energy_by_second[energy_index]
+                                if audio_energy_by_second and energy_index < len(audio_energy_by_second)
+                                else 0.0
+                            )
+                            track["mouth_activity"] += motion * energy
+                            track["mouth_samples"] += 1
+                        track["previous_mouth"] = mouth
+
+            for track_id in unmatched_tracks:
+                if track_id in predicted:
+                    tracks[track_id]["center"] = predicted[track_id]
+                    positions[track_id] = predicted[track_id]
+            frame_positions.append(positions)
+            previous_gray = gray
     finally:
         capture.release()
-    if not centers_x:
-        return None
-    return statistics.median(centers_x), statistics.median(centers_y)
+
+    face_tracks = [
+        track_id for track_id, track in tracks.items()
+        if track["kind"] == "face" and track["observations"] >= 2
+    ]
+    active_track = None
+    if audio_energy_by_second and face_tracks:
+        ranked_speakers = sorted(
+            face_tracks,
+            key=lambda track_id: tracks[track_id]["mouth_activity"]
+            / max(1, tracks[track_id]["mouth_samples"]),
+            reverse=True,
+        )
+        best_score = (
+            tracks[ranked_speakers[0]]["mouth_activity"]
+            / max(1, tracks[ranked_speakers[0]]["mouth_samples"])
+        )
+        next_score = (
+            tracks[ranked_speakers[1]]["mouth_activity"]
+            / max(1, tracks[ranked_speakers[1]]["mouth_samples"])
+            if len(ranked_speakers) > 1 else 0
+        )
+        if best_score > 0 and (
+            len(ranked_speakers) == 1
+            or best_score > next_score * 1.25
+        ):
+            active_track = ranked_speakers[0]
+
+    person_tracks = [
+        track_id for track_id, track in tracks.items()
+        if track["kind"] == "person" and track["observations"] >= 2
+    ]
+    primary_tracks = face_tracks or person_tracks
+    if not primary_tracks:
+        return []
+
+    points: list[tuple[float, float, float]] = []
+    for index, timestamp in enumerate(sample_times):
+        positions = frame_positions[index] if index < len(frame_positions) else {}
+        visible = [
+            track_id for track_id in primary_tracks
+            if track_id in positions
+        ]
+        if not visible:
+            continue
+        center_x, center_y = _select_subject_center(
+            visible, positions, tracks, active_track, crop_width, crop_height
+        )
+        points.append((timestamp - start, center_x, center_y))
+
+    return _smooth_track(points, source_width, source_height)
+
+
+def _crop_coordinate_expression(
+    points: list[tuple[float, float, float]],
+    axis: int,
+    crop_size: int,
+    source_size: int,
+) -> str:
+    if not points or crop_size >= source_size:
+        return "0"
+    offsets = []
+    for timestamp, x, y in points:
+        center = (x, y)[axis]
+        offsets.append((
+            timestamp,
+            max(0.0, min(source_size - crop_size, center - crop_size / 2)),
+        ))
+    expression = f"{offsets[-1][1]:.2f}"
+    for (time_a, offset_a), (time_b, offset_b) in reversed(list(zip(offsets, offsets[1:]))):
+        duration = max(0.001, time_b - time_a)
+        interpolated = f"{offset_a:.2f}+({offset_b - offset_a:.2f})*(t-{time_a:.3f})/{duration:.3f}"
+        expression = f"if(lt(t\\,{time_b:.3f})\\,{interpolated}\\,{expression})"
+    if offsets:
+        first_time, first_offset = offsets[0]
+        expression = (
+            f"if(lt(t\\,{first_time:.3f})\\,{first_offset:.2f}\\,{expression})"
+            if first_time > 0 else expression
+        )
+    return expression
 
 
 def _crop_filter(
@@ -264,24 +505,37 @@ def _crop_filter(
     source_height: int,
     aspect_ratio: str,
     face_aware: bool = True,
+    audio_energy_by_second: list[float] | None = None,
 ) -> str:
     sizes = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
     output_width, output_height = sizes[aspect_ratio]
     target = output_width / output_height
     source_ratio = source_width / max(1, source_height)
-    anchor = _face_center(source, start, end) if face_aware else None
     if source_ratio >= target:
         crop_height = source_height - (source_height % 2)
         crop_width = int(crop_height * target) - (int(crop_height * target) % 2)
-        center_x = anchor[0] if anchor else source_width / 2
-        crop_x = max(0, min(source_width - crop_width, int(center_x - crop_width / 2)))
-        crop_y = 0
     else:
         crop_width = source_width - (source_width % 2)
         crop_height = int(crop_width / target) - (int(crop_width / target) % 2)
-        center_y = anchor[1] if anchor else source_height / 2
-        crop_y = max(0, min(source_height - crop_height, int(center_y - crop_height / 2)))
+    points = (
+        _track_subjects(
+            source, start, end, source_width, source_height, crop_width, crop_height,
+            audio_energy_by_second,
+        )
+        if face_aware and (crop_width < source_width or crop_height < source_height)
+        else []
+    )
+    if source_ratio >= target:
+        crop_x = _crop_coordinate_expression(points, 0, crop_width, source_width)
+        crop_y = 0
+    else:
         crop_x = 0
+        crop_y = _crop_coordinate_expression(points, 1, crop_height, source_height)
+    if not points:
+        if source_ratio >= target:
+            crop_x = (source_width - crop_width) // 2
+        else:
+            crop_y = (source_height - crop_height) // 2
     return f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={output_width}:{output_height},setsar=1"
 
 
@@ -309,11 +563,13 @@ def _render_command(
     broll_path: Path | None = None,
     broll_start: float = 0.0,
     broll_end: float | None = None,
+    audio_energy_by_second: list[float] | None = None,
 ) -> list[str]:
     output_dir = output_path.parent
     filters = [
         _crop_filter(
-            source_path, start, end, source_width, source_height, aspect_ratio, face_aware
+            source_path, start, end, source_width, source_height, aspect_ratio, face_aware,
+            audio_energy_by_second,
         )
     ]
     if subtitle_path:
@@ -452,6 +708,7 @@ def render_clip(
     broll_start: float = 0.0,
     broll_end: float | None = None,
     caption_text: str = "",
+    audio_energy_by_second: list[float] | None = None,
 ) -> dict[str, Any]:
     if not source_path.is_file():
         raise RuntimeError("The original source video is missing.")
@@ -480,6 +737,7 @@ def render_clip(
         caption_position, caption_font_size, title, face_aware,
         logo_path=logo_path, music_path=music_path, music_volume=music_volume,
         broll_path=broll_path, broll_start=broll_start, broll_end=broll_end,
+        audio_energy_by_second=audio_energy_by_second,
     )
     _run(command, cwd=output_path.parent)
     return {
@@ -515,8 +773,10 @@ def process_video(
         candidates = _fallback_windows(
             duration, options["min_seconds"], options["max_seconds"], options["clip_count"]
         )
+    audio_energy = None
     try:
-        _apply_audio_energy(candidates, _audio_energy_by_second(source_path))
+        audio_energy = _audio_energy_by_second(source_path)
+        _apply_audio_energy(candidates, audio_energy)
     except Exception:
         # Audio analysis is an optional ranking signal; it must not block video exports.
         pass
@@ -538,7 +798,7 @@ def process_video(
             source_path, output_path, candidate["start"], candidate["end"],
             options["aspect_ratio"], width, height,
             subtitle_path if words and subtitle_path.stat().st_size else None,
-            "bottom", 18, "", True,
+            "bottom", 18, "", True, audio_energy_by_second=audio_energy,
         )
         _run(command, cwd=output_dir, timeout=60 * 60)
         results.append({

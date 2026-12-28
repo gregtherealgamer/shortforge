@@ -76,6 +76,61 @@ def test_render_trim_crop_title_logo_captions_broll_and_music(tmp_path):
     assert (video["width"], video["height"]) == (1080, 1920)
 
 
+def test_cpu_tracker_processes_synthetic_frames_when_opencv_is_installed(tmp_path):
+    import pytest
+    import app.pipeline as pipeline
+
+    pytest.importorskip("cv2")
+    source = tmp_path / "tracker_source.mp4"
+    run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=12:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+    ])
+
+    points = pipeline._track_subjects(source, 0.0, 2.0, 320, 240, 120, 240)
+
+    assert isinstance(points, list)
+    assert all(
+        0.0 <= timestamp <= 2.0 and 0.0 <= x <= 320 and 0.0 <= y <= 240
+        for timestamp, x, y in points
+    )
+
+
+def test_synthetic_video_renders_with_moving_subject_crop(tmp_path, monkeypatch):
+    import app.pipeline as pipeline
+
+    source = tmp_path / "moving_subject.mp4"
+    output = tmp_path / "moving_subject_clip.mp4"
+    run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=12:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+    ])
+    monkeypatch.setattr(
+        pipeline, "_track_subjects",
+        lambda *_args, **_kwargs: [(0.0, 120.0, 180.0), (1.0, 320.0, 180.0),
+                                  (1.9, 500.0, 180.0)],
+    )
+
+    pipeline.render_clip(
+        source_path=source,
+        output_path=output,
+        start=0.0,
+        end=2.0,
+        aspect_ratio="9:16",
+        words=[],
+        burn_captions=False,
+    )
+
+    assert output.is_file()
+    metadata = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "json", str(output)],
+        check=True, capture_output=True, text=True,
+    )
+    video = __import__("json").loads(metadata.stdout)["streams"][0]
+    assert (video["width"], video["height"]) == (1080, 1920)
+
+
 def test_full_video_job_from_transcript_to_generated_short(tmp_path, monkeypatch):
     import app.pipeline as pipeline
 
