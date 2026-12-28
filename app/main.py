@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .pipeline import process_video, render_clip
+from .exports import build_fcpxml
 from .storage import delete_job as db_delete_job
 from .storage import get_job, list_jobs as db_list_jobs, recover_interrupted_jobs, save_job
 
@@ -264,6 +265,28 @@ async def get_project(job_id: str) -> dict[str, Any]:
     if not job:
         raise HTTPException(404, "Project not found.")
     return _public_job(job)
+
+
+@app.get("/api/jobs/{job_id}/timeline.fcpxml")
+def export_timeline(job_id: str) -> Response:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Project not found.")
+    if job["status"] != "completed":
+        raise HTTPException(409, "Wait until the project finishes processing before exporting the timeline.")
+    try:
+        xml = build_fcpxml(job)
+    except FileNotFoundError as exc:
+        raise HTTPException(410, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(
+        content=xml,
+        media_type="application/xml",
+        headers={"Content-Disposition": f'attachment; filename="shortforge-{job_id}.fcpxml"'},
+    )
 
 
 @app.post("/api/jobs/{job_id}/clips/{clip_number}/render")
