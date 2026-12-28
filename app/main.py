@@ -380,5 +380,8 @@ async def delete_project(job_id: str) -> dict[str, bool]:
     if not deleted:
         raise HTTPException(404, "Project not found.")
     Path(deleted["source_path"]).unlink(missing_ok=True)
+    for asset_key in ("logo_path", "music_path"):
+        if deleted.get(asset_key):
+            Path(deleted[asset_key]).unlink(missing_ok=True)
     shutil.rmtree(CLIPS / job_id, ignore_errors=True)
     return {"deleted": True}
