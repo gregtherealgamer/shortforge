@@ -82,6 +82,7 @@ def words_to_windows(
     """Build overlapping sentence-aligned windows, then score each window."""
     if not words:
         return []
+    words = sorted(words, key=lambda word: (word.start, word.end))
 
     sentences: list[list[Word]] = []
     current: list[Word] = []
@@ -171,6 +172,8 @@ def _window(words: list[Word], prompt: str) -> dict[str, Any]:
 
 
 def rank_windows(windows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    if limit <= 0:
+        return []
     ranked = sorted(
         windows,
         key=lambda item: (item["score"], item["end"] - item["start"]),
