@@ -13,6 +13,10 @@ ShortForge is a clean-room implementation inspired by the general workflow of AI
 - Exports in 9:16, 4:5, 1:1, and 16:9 using FFmpeg.
 - Burned-in captions plus downloadable SRT subtitle files.
 - Browser preview and MP4 download for each clip.
+- Per-clip trim edits, title overlays, caption position/size and custom caption text.
+- Optional project logo, background music mixed under original speech, and timed B-roll video overlays.
+- SQLite-backed project history with interrupted-job recovery.
+- Optional single-admin API key protection for non-local deployments.
 - Local storage and Docker deployment.
 
 ## Quick start (Docker)
@@ -57,7 +61,7 @@ Copy `.env.example` to `.env` before using Docker Compose.
 | `FFMPEG_PRESET` | `veryfast` | H.264 encoder preset |
 | `FFMPEG_CRF` | `22` | H.264 quality (lower is higher quality/larger files) |
 
-The default CPU configuration favors compatibility over speed. GPU acceleration requires a compatible NVIDIA runtime and matching CTranslate2 install.
+The default CPU configuration favors compatibility over speed. GPU acceleration requires a compatible NVIDIA runtime and matching CTranslate2 install. Docker installs optional OpenCV support for face-aware per-clip crop anchoring. For local Python installs, use `pip install -r requirements-reframe.txt` to enable it.
 
 ## Processing pipeline
 
@@ -81,18 +85,18 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 
 ## Current limitations
 
-This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size, aspect ratio, optional logo overlays, and a background music bed. OpenCV face-aware anchoring is optional and uses a sampled face position per clip; it is not continuous face or active-speaker tracking.
+This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
 
-Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app still has no accounts, multi-user isolation, or authentication. Run it locally or behind an authenticated reverse proxy; never expose the unauthenticated upload API directly to the public internet. The Docker Compose port is bound to localhost by default.
+Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app is single-user and does not provide team workspaces or per-user data isolation. For a server deployment, set a long random `SHORTFORGE_API_KEY`; the browser login stores it in an HttpOnly cookie. Set `SHORTFORGE_COOKIE_SECURE=true` when serving through HTTPS. The Docker Compose port is bound to localhost by default. Do not expose this service over plain HTTP or share one API key among untrusted users.
 
 ## Roadmap
 
-1. Smart reframe: face/person tracking and subject-aware crop paths.
-2. Review editor: editable clip in/out points, subtitle text and styles, title overlays, logos, audio.
-3. Stronger ranking: optional multimodal models, scene/audio-energy signals, configurable profiles.
-4. Workflow: persistent database, Redis queue, object storage, authentication and user projects.
-5. Publishing adapters using official platform APIs where permitted.
-6. Extensions for B-roll, translation/dubbing, and editing-suite interchange.
+1. Continuous subject tracking across frames, multiple speakers, and shot-aware reframing (current face anchoring is sampled/static).
+2. Full multitrack timeline with per-word caption editing, animations, transitions, brand kits, and reusable presets.
+3. AI-generated B-roll, semantic scene/audio analysis, and model-backed highlight ranking.
+4. Multi-user accounts, team workspaces, roles, quotas, database migrations, Redis-backed job workers, and object storage.
+5. OAuth-based scheduling and publishing integrations with supported social platforms.
+6. Translation, voice dubbing/lip-sync providers, and NLE interchange formats (Premiere/Resolve).
 
 ## Development
 
