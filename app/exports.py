@@ -50,7 +50,7 @@ def build_fcpxml(job: dict[str, Any]) -> str:
         "colorSpace": "1-1-1 (Rec. 709)",
     })
     asset = ET.SubElement(resources, "asset", {
-        "id": "r2",
+        "id": "r3",
         "name": source_path.name,
         "src": source_path.as_uri(),
         "start": "0s",
@@ -91,7 +91,7 @@ def build_fcpxml(job: dict[str, Any]) -> str:
             continue
         ET.SubElement(spine, "asset-clip", {
             "name": str(clip.get("title") or f"Highlight {index}")[:100],
-            "ref": "r2",
+            "ref": "r3",
             "offset": _seconds(offset),
             "start": _seconds(clip_start),
             "duration": _seconds(clip_duration),
