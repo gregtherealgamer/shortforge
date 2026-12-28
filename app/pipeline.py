@@ -54,6 +54,16 @@ def probe_video(source: Path) -> tuple[float, int, int]:
     return duration, int(video.get("width", 0)), int(video.get("height", 0))
 
 
+
+def probe_audio(source: Path) -> None:
+    raw = _run([
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_type", "-of", "json", str(source),
+    ])
+    if not json.loads(raw).get("streams"):
+        raise RuntimeError("The uploaded file does not contain a readable audio stream.")
+
+
 def transcribe(source: Path, language: str) -> tuple[list[Word], str]:
     """Run local Whisper. The model is loaded once and cached by CTranslate2."""
     global _MODEL
