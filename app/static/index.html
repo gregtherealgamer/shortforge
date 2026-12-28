@@ -17,7 +17,7 @@ button,.button{border:0;border-radius:10px;padding:11px 16px;font-weight:750;cur
 .results{display:none;margin-top:22px}.results-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.results-head h2{margin:5px 0 0;font-size:22px}.status{font-size:12px;color:var(--muted)}.dot{display:inline-block;width:8px;height:8px;background:var(--cyan);border-radius:50%;margin-right:7px}.dot.busy{background:#f2b45c;animation:pulse 1s infinite}.dot.bad{background:#ff667d}@keyframes pulse{50%{opacity:.3}}
 .progress{height:4px;background:#253047;border-radius:6px;overflow:hidden;display:none;margin:12px 0}.progress span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--cyan));transition:width .25s ease}
 .clip-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}.clip{border:1px solid var(--line);border-radius:13px;overflow:hidden;background:#101827}.clip video{width:100%;display:block;background:#000;max-height:400px;object-fit:contain}.clip-meta{padding:12px}.clip-title{font-weight:750;font-size:13px}.clip-sub,.reason{font-size:11px;color:var(--muted);margin-top:4px}.score-row{display:flex;justify-content:space-between;align-items:center;margin-top:10px}.score{font-size:10px;color:var(--cyan);font-weight:800;letter-spacing:.6px}.actions{display:flex;gap:8px}.action{font-size:11px;color:var(--text);text-decoration:none;padding:5px 8px;border:1px solid var(--line);border-radius:7px}.empty,.error{color:var(--muted);font-size:13px;padding:24px;border:1px dashed var(--line);border-radius:12px;text-align:center}.error{display:none;color:#ff9aaa;border-color:#71364a;background:#251621}
-.editor{border-top:1px solid var(--line);padding:12px;margin-top:12px;background:#0c1320}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.editor label,.asset-panel label{font-size:10px;color:var(--muted);display:block}.editor input,.editor select,.asset-panel input{font-size:12px;padding:7px;margin-top:4px}.editor .edit-title{grid-column:1/-1}.edit-button,.asset-button{width:100%;padding:9px;font-size:11px;margin-top:10px}.asset-panel{margin-top:18px}.asset-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.asset-result{color:var(--cyan);font-size:11px;margin-top:8px}
+.editor{border-top:1px solid var(--line);padding:12px;margin-top:12px;background:#0c1320}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.editor label,.asset-panel label{font-size:10px;color:var(--muted);display:block}.editor input,.editor select,.asset-panel input{font-size:12px;padding:7px;margin-top:4px}.editor .edit-title{grid-column:1/-1}.edit-button,.asset-button{width:100%;padding:9px;font-size:11px;margin-top:10px}.asset-panel{margin-top:18px}.asset-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.asset-result{color:var(--cyan);font-size:11px;margin-top:8px}#authPanel input{align-self:end}#authPanel button{align-self:end}
 
 footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display:flex;justify-content:space-between;color:#728098;font-size:11px}
 @media(max-width:800px){.grid{grid-template-columns:1fr}.aside{order:2}.hero{padding-top:34px}}@media(max-width:520px){.shell{padding:16px}.tag{display:none}.two{gap:8px}.panel{padding:16px}footer{gap:8px;flex-direction:column}}
@@ -26,6 +26,11 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display
 <body>
 <div class="shell">
 <header class="top"><div class="brand"><b>S</b>shortforge</div><div class="tag">LOCAL-FIRST VIDEO WORKSPACE · OPEN SOURCE · MIT</div></header>
+<section class="panel" id="authPanel" style="display:none;margin-top:16px">
+ <div class="section-head"><h2>Sign in to ShortForge</h2><span class="step">LOCAL API KEY</span></div>
+ <div class="two"><input id="apiKey" type="password" autocomplete="current-password" placeholder="Enter SHORTFORGE_API_KEY"><button id="loginButton">Unlock workspace</button></div>
+ <div class="asset-result" id="authMessage"></div>
+</section>
 <section class="hero"><div class="eyebrow">Long-form in. Short-form out.</div><h1>Make more from<br>every <span>minute.</span></h1><p>Turn a podcast, interview, webinar or recording into short, captioned videos. Run it on your own machine and keep your footage under your control.</p></section>
 <main class="grid">
 <section class="panel">
@@ -63,6 +68,24 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display
 const $ = id => document.getElementById(id);
 let selectedFile = null, activeJob = null, pollTimer = null;
 const drop = $("drop"), fileInput = $("file");
+async function checkAuthentication(){
+ try{
+  const response=await fetch("/api/health"),health=await response.json();
+  if(health.auth_required){$("authPanel").style.display="block";$("run").disabled=true;}
+ }catch(_error){}
+}
+$("loginButton").addEventListener("click",async()=>{
+ const key=$("apiKey").value;
+ if(!key){$("authMessage").textContent="Enter the API key configured on the server.";return;}
+ $("loginButton").disabled=true;$("authMessage").textContent="Checking key…";
+ try{
+  const response=await fetch("/api/auth",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({api_key:key})});
+  const data=await response.json();if(!response.ok)throw new Error(data.detail||"Sign-in failed.");
+  $("authPanel").style.display="none";$("run").disabled=!selectedFile;$("authMessage").textContent="Signed in.";
+ }catch(error){$("authMessage").textContent=error.message;}
+ finally{$("loginButton").disabled=false;}
+});
+checkAuthentication();
 $("choose").addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
 ["dragenter","dragover"].forEach(name => drop.addEventListener(name, e => {e.preventDefault();drop.classList.add("drag")}));
