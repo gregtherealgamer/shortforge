@@ -9,7 +9,7 @@ ShortForge is a clean-room implementation inspired by the general workflow of AI
 - Upload common video formats (MP4, MOV, MKV, WEBM, M4V, AVI).
 - Local speech-to-text with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), including word timestamps and language selection.
 - Candidate clip windows built around transcript/sentence boundaries.
-- Transparent editorial ranking using hooks, emotional terms, questions, numbers, speech density, optional prompt-term matches, and a local audio-energy signal. This is **not** a prediction of reach or virality.
+- Explainable editorial ranking using conversational coherence, setup/contrast cues, hooks, emotional language, vocal emphasis, scene changes, optional local speaker/emotion/semantic models, and prompt relevance. This is **not** a prediction of reach or virality.
 - Exports in 9:16, 4:5, 1:1, and 16:9 using FFmpeg.
 - Burned-in captions plus downloadable SRT subtitle files.
 - Browser preview and MP4 download for each clip.
@@ -60,18 +60,36 @@ Copy `.env.example` to `.env` before using Docker Compose.
 | `WHISPER_COMPUTE_TYPE` | `int8` | CTranslate2 compute type |
 | `FFMPEG_PRESET` | `veryfast` | H.264 encoder preset |
 | `FFMPEG_CRF` | `22` | H.264 quality (lower is higher quality/larger files) |
+| `SHORTFORGE_HIGHLIGHT_WEIGHT_*` | see `.env.example` | Per-signal text ranking weights, each 0–30 |
+| `SHORTFORGE_HIGHLIGHT_SCENE_BONUS` | `5` | Maximum visual scene-dynamics bonus, 0–12 |
+| `SHORTFORGE_HIGHLIGHT_EMOTION_BONUS` | `5` | Maximum optional model emotion bonus, 0–10 |
+| `SHORTFORGE_SCENE_DETECTION` | `true` | Enable FFmpeg scene-change analysis |
+| `SHORTFORGE_SEMANTIC_MODEL` | empty | Local sentence-transformers model directory |
+| `SHORTFORGE_EMOTION_MODEL` | empty | Local Transformers audio-classification model directory |
+| `SHORTFORGE_DIARIZATION_MODEL` | empty | Local pyannote.audio diarization model directory |
 
 The default CPU configuration favors compatibility over speed. GPU acceleration requires a compatible NVIDIA runtime and matching CTranslate2 install. Docker installs optional OpenCV support for face-aware per-clip crop anchoring. For local Python installs, use `pip install -r requirements-reframe.txt` to enable it.
+
+The optional model integrations are disabled by default, load only from local model directories, and require their respective Python packages (`sentence-transformers`, `transformers`, or `pyannote.audio`) to be installed separately. Basic local transcription and highlight ranking do not download or require these models. Audio dynamics without an emotion model are labeled as emphasis cues, not inferred feelings.
+
+To benchmark against licensed local footage, prepare a JSON transcript with `start`, `end`, and `text` word records plus a JSON array of human-labeled `{ "start": ..., "end": ... }` highlight ranges, then run:
+
+```bash
+python -m scripts.benchmark_highlights --video /path/to/licensed-video.mp4 \
+  --transcript transcript.json --labels highlights.json --clip-count 5
+```
+
+The script reports precision, recall, and F1 using temporal intersection-over-union; keep the media and labels local and only use footage you are licensed to process. CI uses generated synthetic video and synthetic labels, not a redistributed footage corpus.
 
 ## Processing pipeline
 
 1. FFprobe reads the video's duration and dimensions.
 2. faster-whisper transcribes speech and returns word-level timestamps.
 3. Candidate windows are built around transcript boundaries and bounded by the requested clip duration.
-4. A transparent scoring heuristic ranks each candidate.
+4. Explainable text, audio, scene, and (when configured) speaker/model signals rank and deduplicate candidates.
 5. FFmpeg cuts, center-crops, optionally burns in subtitles, and exports H.264/AAC MP4 files.
 
-If faster-whisper is unavailable, ShortForge falls back to evenly spaced time windows without captions. This fallback is useful for testing the video pipeline, but it is not semantic AI selection.
+If faster-whisper is unavailable, ShortForge falls back to evenly spaced time windows without captions. This fallback is useful for testing the video pipeline, but it does not provide semantic selection or speaker analysis.
 
 ## API
 
@@ -86,7 +104,7 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 
 ## Current limitations
 
-This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. FCPXML export is a basic interchange timeline and should be checked on copies of projects before production use. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. It is not continuous tracking, multiple-speaker detection, or automatic shot-by-shot reframing.
+This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size and custom text, aspect ratio, optional logo overlays, background music beds, and timed user-supplied B-roll overlays. FCPXML export is a basic interchange timeline and should be checked on copies of projects before production use. OpenCV face-aware anchoring samples a few frames and chooses a stable face-centered crop per clip. Speaker diarization and model-based emotion/semantic scoring require explicitly configured local models and are not quality guarantees.
 
 Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app is single-user and does not provide team workspaces or per-user data isolation. For a server deployment, set a long random `SHORTFORGE_API_KEY`; the browser login stores it in an HttpOnly cookie. Set `SHORTFORGE_COOKIE_SECURE=true` when serving through HTTPS. The Docker Compose port is bound to localhost by default. Do not expose this service over plain HTTP or share one API key among untrusted users.
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import statistics
 import subprocess
 import threading
@@ -13,6 +15,8 @@ from .scoring import Word, rank_windows, words_to_windows
 
 _MODEL = None
 _MODEL_LOCK = threading.Lock()
+_EMOTION_MODEL = None
+_EMOTION_LOCK = threading.Lock()
 Progress = Callable[[int, str], None]
 
 
@@ -67,9 +71,14 @@ def probe_audio(source: Path) -> None:
 def _audio_energy_by_second(source: Path) -> list[float]:
     """Return one RMS energy sample per second using a low-bitrate mono FFmpeg decode."""
     import array
-    import math
     import sys
 
+    audio_probe = _run([
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_type", "-of", "json", str(source),
+    ])
+    if not json.loads(audio_probe).get("streams"):
+        return []
     completed = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(source), "-vn", "-ac", "1",
          "-ar", "4000", "-f", "s16le", "pipe:1"],
@@ -97,12 +106,12 @@ def _audio_energy_by_second(source: Path) -> list[float]:
 def _apply_audio_energy(
     candidates: list[dict[str, Any]], energy_by_second: list[float]
 ) -> None:
-    """Add a small relative RMS bonus; never replace the transcript ranking."""
+    """Reward elevated or dynamic speech energy without replacing transcript evidence."""
     if not candidates or not energy_by_second:
         return
-    import math
 
     values: list[float] = []
+    dynamics: list[float] = []
     for candidate in candidates:
         first = max(0, int(candidate["start"]))
         last = max(first + 1, math.ceil(candidate["end"]))
@@ -110,17 +119,222 @@ def _apply_audio_energy(
         value = sum(samples) / len(samples) if samples else 0.0
         candidate["audio_energy"] = round(value, 2)
         values.append(value)
+        if samples:
+            mean = sum(samples) / len(samples)
+            variance = sum((sample - mean) ** 2 for sample in samples) / len(samples)
+            dynamics.append(math.sqrt(variance) / max(mean, 1.0))
+        else:
+            dynamics.append(0.0)
     baseline = statistics.median(values)
     peak = max(values)
     spread = peak - baseline
-    if spread <= 1e-6:
-        return
-    for candidate, value in zip(candidates, values):
-        bonus = round(6 * max(0.0, min(1.0, (value - baseline) / spread)))
-        candidate["audio_energy_bonus"] = bonus
+    dynamic_peak = max(dynamics, default=0.0)
+    for candidate, value, dynamic in zip(candidates, values, dynamics):
+        energy_bonus = (
+            round(6 * max(0.0, min(1.0, (value - baseline) / spread)))
+            if spread > 1e-6 else 0
+        )
+        emphasis_bonus = (
+            round(4 * max(0.0, min(1.0, dynamic / dynamic_peak)))
+            if dynamic_peak > 1e-6 else 0
+        )
+        candidate["audio_energy_bonus"] = energy_bonus
+        candidate["audio_emphasis_bonus"] = emphasis_bonus
+        bonus = energy_bonus + emphasis_bonus
         if bonus:
             candidate["score"] = min(99, int(candidate["score"]) + bonus)
-            candidate["reason"] = candidate.get("reason", "").rstrip() + ", elevated audio energy"
+            details = []
+            if energy_bonus:
+                details.append("elevated audio energy")
+            if emphasis_bonus:
+                details.append("dynamic vocal emphasis")
+            candidate["reason"] = candidate.get("reason", "").rstrip() + ", " + ", ".join(details)
+
+
+def _scene_change_times(source: Path) -> list[float]:
+    """Find hard visual changes with FFmpeg's built-in scene detector."""
+    if os.getenv("SHORTFORGE_SCENE_DETECTION", "true").strip().lower() in {"0", "false", "no"}:
+        return []
+    completed = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", str(source),
+            "-vf", "select='gt(scene,0.28)',showinfo", "-an", "-f", "null", "-",
+        ],
+        capture_output=True, text=True, timeout=60 * 30,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "Unknown FFmpeg error")[-800:]
+        raise RuntimeError(f"Could not analyze video scene changes: {detail}")
+    return sorted({
+        float(match.group(1))
+        for match in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", completed.stderr)
+    })
+
+
+def _apply_scene_changes(
+    candidates: list[dict[str, Any]], scene_changes: list[float]
+) -> None:
+    if not candidates or not scene_changes:
+        return
+    try:
+        max_bonus = float(os.getenv("SHORTFORGE_HIGHLIGHT_SCENE_BONUS", "5"))
+    except ValueError as exc:
+        raise ValueError("SHORTFORGE_HIGHLIGHT_SCENE_BONUS must be between 0 and 12.") from exc
+    if not 0 <= max_bonus <= 12:
+        raise ValueError("SHORTFORGE_HIGHLIGHT_SCENE_BONUS must be between 0 and 12.")
+    for candidate in candidates:
+        count = sum(candidate["start"] <= stamp <= candidate["end"] for stamp in scene_changes)
+        nearest = min(
+            (min(abs(stamp - candidate["start"]), abs(stamp - candidate["end"]))
+             for stamp in scene_changes),
+            default=float("inf"),
+        )
+        bonus = min(max_bonus, count * max_bonus / 2)
+        if nearest <= 0.75:
+            bonus = min(max_bonus, bonus + max_bonus / 2)
+        candidate["scene_change_count"] = count
+        candidate["scene_change_bonus"] = round(bonus)
+        if bonus:
+            candidate["score"] = min(99, int(candidate["score"]) + round(bonus))
+            candidate["reason"] = (
+                candidate.get("reason", "").rstrip() + ", visually dynamic scene"
+            )
+
+
+def _speaker_turns(source: Path) -> list[tuple[float, float, str]]:
+    """Run optional local pyannote diarization when a local model path is configured."""
+    model_path = os.getenv("SHORTFORGE_DIARIZATION_MODEL", "").strip()
+    if not model_path:
+        return []
+    if not Path(model_path).exists():
+        raise RuntimeError("SHORTFORGE_DIARIZATION_MODEL must point to a local model path.")
+    try:
+        from pyannote.audio import Pipeline
+    except ImportError as exc:
+        raise RuntimeError(
+            "Speaker detection is configured but pyannote.audio is not installed."
+        ) from exc
+    pipeline = Pipeline.from_pretrained(model_path)
+    if pipeline is None:
+        raise RuntimeError("The configured local diarization model could not be loaded.")
+    diarization = pipeline(str(source))
+    return [
+        (float(segment.start), float(segment.end), str(label))
+        for segment, _track, label in diarization.itertracks(yield_label=True)
+    ]
+
+
+def _apply_speaker_turns(
+    candidates: list[dict[str, Any]], speaker_turns: list[tuple[float, float, str]]
+) -> None:
+    if not speaker_turns:
+        return
+    for candidate in candidates:
+        speakers = {
+            speaker
+            for start, end, speaker in speaker_turns
+            if end > candidate["start"] and start < candidate["end"]
+        }
+        candidate["speaker_count"] = len(speakers)
+        if len(speakers) > 1:
+            candidate["speaker_bonus"] = 4
+            candidate["score"] = min(99, int(candidate["score"]) + 4)
+            candidate["reason"] = (
+                candidate.get("reason", "").rstrip() + ", multi-speaker exchange"
+            )
+
+
+def _audio_emotion_predictions(source: Path, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Classify candidate audio only when a local emotion model is explicitly configured."""
+    model_path = os.getenv("SHORTFORGE_EMOTION_MODEL", "").strip()
+    if not model_path or not candidates:
+        return []
+    if not Path(model_path).is_dir():
+        raise RuntimeError("SHORTFORGE_EMOTION_MODEL must point to a local model directory.")
+    global _EMOTION_MODEL
+    with _EMOTION_LOCK:
+        if _EMOTION_MODEL is None:
+            try:
+                from transformers import (
+                    AutoFeatureExtractor,
+                    AutoModelForAudioClassification,
+                    pipeline,
+                )
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Audio emotion analysis is configured but transformers is not installed."
+                ) from exc
+            extractor = AutoFeatureExtractor.from_pretrained(
+                model_path, local_files_only=True
+            )
+            model = AutoModelForAudioClassification.from_pretrained(
+                model_path, local_files_only=True
+            )
+            _EMOTION_MODEL = pipeline(
+                "audio-classification", model=model, feature_extractor=extractor
+            )
+
+    import numpy as np
+
+    predictions: list[dict[str, Any]] = []
+    for candidate in candidates:
+        completed = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-ss", f"{candidate['start']:.3f}",
+                "-i", str(source), "-t", f"{candidate['end'] - candidate['start']:.3f}",
+                "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
+            ],
+            capture_output=True, timeout=60 * 5,
+        )
+        if completed.returncode != 0:
+            detail = completed.stderr.decode("utf-8", errors="replace")[-800:]
+            raise RuntimeError(f"Could not prepare audio emotion sample: {detail}")
+        audio = np.frombuffer(completed.stdout, dtype="<f4")
+        if not len(audio):
+            predictions.append({"label": "unavailable", "confidence": 0.0})
+            continue
+        results = _EMOTION_MODEL(
+            {"array": audio, "sampling_rate": 16000}, top_k=None
+        )
+        non_neutral = [
+            item for item in results
+            if str(item["label"]).strip().lower() not in {"neutral", "calm"}
+        ]
+        strongest = max(non_neutral or results, key=lambda item: float(item["score"]))
+        label = str(strongest["label"]).strip().lower()
+        predictions.append({
+            "label": label,
+            "confidence": max(0.0, min(1.0, float(strongest["score"]))),
+        })
+    return predictions
+
+
+def _apply_audio_emotions(
+    candidates: list[dict[str, Any]], predictions: list[dict[str, Any]]
+) -> None:
+    if len(candidates) != len(predictions):
+        raise ValueError("Audio emotion predictions must match the candidate count.")
+    try:
+        max_bonus = float(os.getenv("SHORTFORGE_HIGHLIGHT_EMOTION_BONUS", "5"))
+    except ValueError as exc:
+        raise ValueError("SHORTFORGE_HIGHLIGHT_EMOTION_BONUS must be between 0 and 10.") from exc
+    if not 0 <= max_bonus <= 10:
+        raise ValueError("SHORTFORGE_HIGHLIGHT_EMOTION_BONUS must be between 0 and 10.")
+    for candidate, prediction in zip(candidates, predictions):
+        label = str(prediction["label"])
+        confidence = max(0.0, min(1.0, float(prediction["confidence"])))
+        bonus = (
+            round(max_bonus * confidence)
+            if label not in {"unavailable", "neutral", "calm"} else 0
+        )
+        candidate["audio_emotion"] = label
+        candidate["audio_emotion_confidence"] = round(confidence, 3)
+        candidate["audio_emotion_bonus"] = bonus
+        if bonus:
+            candidate["score"] = min(99, int(candidate["score"]) + bonus)
+            candidate["reason"] = (
+                candidate.get("reason", "").rstrip() + f", audio emotion cue: {label}"
+            )
 
 
 def transcribe(source: Path, language: str) -> tuple[list[Word], str]:
@@ -517,9 +731,13 @@ def process_video(
         )
     try:
         _apply_audio_energy(candidates, _audio_energy_by_second(source_path))
-    except Exception:
-        # Audio analysis is an optional ranking signal; it must not block video exports.
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not analyze source audio for highlight ranking: {exc}") from exc
+    _apply_scene_changes(candidates, _scene_change_times(source_path))
+    _apply_speaker_turns(candidates, _speaker_turns(source_path))
+    emotion_predictions = _audio_emotion_predictions(source_path, candidates)
+    if emotion_predictions:
+        _apply_audio_emotions(candidates, emotion_predictions)
     if words:
         candidates = rank_windows(candidates, limit=options["clip_count"])
     if not candidates:
@@ -552,6 +770,16 @@ def process_video(
             "score": candidate["score"],
             "title": candidate.get("title") or candidate.get("text", "Highlight")[:72],
             "reason": candidate.get("reason", "Strong transcript signals"),
+            "score_breakdown": candidate.get("score_breakdown", {}),
+            "analysis": {
+                key: candidate[key]
+                for key in (
+                    "audio_energy", "audio_energy_bonus", "audio_emphasis_bonus",
+                    "scene_change_count", "scene_change_bonus", "speaker_count", "speaker_bonus",
+                    "audio_emotion", "audio_emotion_confidence", "audio_emotion_bonus",
+                )
+                if key in candidate
+            },
         })
         pct = 55 + int(42 * index / len(candidates))
         _notify(progress_callback, pct, f"Rendering clip {index} of {len(candidates)}…")
