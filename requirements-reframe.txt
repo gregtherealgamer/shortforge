@@ -1,2 +1,2 @@
-# Optional face-aware crop anchoring (OpenCV Haar cascade)
+# Optional CPU face/person detection and optical-flow tracking
 opencv-python-headless>=4.10,<5
