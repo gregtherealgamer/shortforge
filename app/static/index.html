@@ -15,8 +15,10 @@
 button,.button{border:0;border-radius:10px;padding:11px 16px;font-weight:750;cursor:pointer;background:linear-gradient(110deg,var(--accent),#6e82f3);color:#101224}button:disabled{opacity:.45;cursor:not-allowed}.choose{margin-top:14px}.field{margin-top:18px}.field label{display:block;font-size:12px;color:#cbd4e4;margin-bottom:7px}input,select,textarea{width:100%;padding:11px 12px;border-radius:9px;border:1px solid var(--line);background:#0b1220;color:var(--text);font:inherit}textarea{resize:vertical;min-height:75px}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.run{width:100%;margin-top:20px;padding:14px}.file-name{color:var(--cyan);font-size:12px;margin-top:10px;overflow-wrap:anywhere}
 .features{display:grid;gap:16px}.feature{display:flex;gap:12px}.feature-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;background:#202942;color:var(--cyan);border-radius:10px;font-weight:800}.feature strong{display:block;font-size:13px}.feature span{display:block;color:var(--muted);font-size:12px;margin-top:3px}.note{padding:12px;border:1px solid #343b57;background:#171d30;border-radius:10px;color:#aebad0;font-size:11px;margin-top:18px}
 .results{display:none;margin-top:22px}.results-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px}.results-head h2{margin:5px 0 0;font-size:22px}.status{font-size:12px;color:var(--muted)}.dot{display:inline-block;width:8px;height:8px;background:var(--cyan);border-radius:50%;margin-right:7px}.dot.busy{background:#f2b45c;animation:pulse 1s infinite}.dot.bad{background:#ff667d}@keyframes pulse{50%{opacity:.3}}
-.progress{height:4px;background:#253047;border-radius:6px;overflow:hidden;display:none;margin:12px 0}.progress span{display:block;height:100%;width:35%;background:linear-gradient(90deg,var(--accent),var(--cyan));animation:slide 1.6s infinite}@keyframes slide{from{transform:translateX(-110%)}to{transform:translateX(310%)}}
-.clip-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}.clip{border:1px solid var(--line);border-radius:13px;overflow:hidden;background:#101827}.clip video{width:100%;aspect-ratio:9/16;display:block;background:#000;max-height:400px}.clip-meta{padding:12px}.clip-title{font-weight:750;font-size:13px}.clip-sub,.reason{font-size:11px;color:var(--muted);margin-top:4px}.score-row{display:flex;justify-content:space-between;align-items:center;margin-top:10px}.score{font-size:10px;color:var(--cyan);font-weight:800;letter-spacing:.6px}.actions{display:flex;gap:8px}.action{font-size:11px;color:var(--text);text-decoration:none;padding:5px 8px;border:1px solid var(--line);border-radius:7px}.empty,.error{color:var(--muted);font-size:13px;padding:24px;border:1px dashed var(--line);border-radius:12px;text-align:center}.error{display:none;color:#ff9aaa;border-color:#71364a;background:#251621}
+.progress{height:4px;background:#253047;border-radius:6px;overflow:hidden;display:none;margin:12px 0}.progress span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--cyan));transition:width .25s ease}
+.clip-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}.clip{border:1px solid var(--line);border-radius:13px;overflow:hidden;background:#101827}.clip video{width:100%;display:block;background:#000;max-height:400px;object-fit:contain}.clip-meta{padding:12px}.clip-title{font-weight:750;font-size:13px}.clip-sub,.reason{font-size:11px;color:var(--muted);margin-top:4px}.score-row{display:flex;justify-content:space-between;align-items:center;margin-top:10px}.score{font-size:10px;color:var(--cyan);font-weight:800;letter-spacing:.6px}.actions{display:flex;gap:8px}.action{font-size:11px;color:var(--text);text-decoration:none;padding:5px 8px;border:1px solid var(--line);border-radius:7px}.empty,.error{color:var(--muted);font-size:13px;padding:24px;border:1px dashed var(--line);border-radius:12px;text-align:center}.error{display:none;color:#ff9aaa;border-color:#71364a;background:#251621}
+.editor{border-top:1px solid var(--line);padding:12px;margin-top:12px;background:#0c1320}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.editor label,.asset-panel label{font-size:10px;color:var(--muted);display:block}.editor input,.editor select,.asset-panel input{font-size:12px;padding:7px;margin-top:4px}.editor .edit-title{grid-column:1/-1}.edit-button,.asset-button{width:100%;padding:9px;font-size:11px;margin-top:10px}.asset-panel{margin-top:18px}.asset-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.asset-result{color:var(--cyan);font-size:11px;margin-top:8px}
+
 footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display:flex;justify-content:space-between;color:#728098;font-size:11px}
 @media(max-width:800px){.grid{grid-template-columns:1fr}.aside{order:2}.hero{padding-top:34px}}@media(max-width:520px){.shell{padding:16px}.tag{display:none}.two{gap:8px}.panel{padding:16px}footer{gap:8px;flex-direction:column}}
 </style>
@@ -43,6 +45,16 @@ footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;display
 <div class="feature"><div class="feature-icon">⇩</div><div><strong>Keep your files</strong><span>Preview and download clips from your own server. Source video stays in local storage.</span></div></div>
 </div><div class="note">The score is a transparent editorial heuristic, not a prediction of reach or virality. Reframing currently uses a centered crop; face tracking and speaker-aware layouts are roadmap items.</div></aside>
 </main>
+<section class="panel asset-panel" id="assetPanel" style="display:none">
+  <div class="section-head"><h2>Brand and audio assets</h2><span class="step">OPTIONAL EDIT TOOLS</span></div>
+  <div class="asset-grid">
+    <div><label for="logoAsset">Brand logo (PNG, JPG, WEBP)</label><input id="logoAsset" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"></div>
+    <div><label for="musicAsset">Background music (MP3, WAV, M4A, AAC, OGG)</label><input id="musicAsset" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac,audio/*"></div>
+  </div>
+  <button class="asset-button" id="uploadAssets">Upload selected assets</button>
+  <div class="asset-result" id="assetResult"></div>
+  <div class="hint">Only add media you have permission to use. Music is mixed under the original audio on edited exports.</div>
+</section>
 <section class="results" id="results"><div class="results-head"><div><div class="eyebrow">Your cut list</div><h2>Generated clips</h2></div><div class="status"><span id="dot" class="dot busy"></span><span id="statusText">Queued</span></div></div><div class="error" id="error"></div><div class="progress" id="progress"><span></span></div><div id="clipGrid" class="clip-grid"><div class="empty">Your clips will appear here when processing is complete.</div></div></section>
 <footer><span>ShortForge · Independent open-source project · Not affiliated with OpusClip</span><span>Self-hostable · MIT License</span></footer>
 </div>
@@ -68,8 +80,58 @@ async function startJob(){
 }
 function setStatus(text,busy=false,bad=false){$("statusText").textContent=text;$("dot").className="dot"+(busy?" busy":"")+(bad?" bad":"");}
 function showError(message){$("error").textContent=message;$("error").style.display="block";setStatus("Failed",false,true);$("progress").style.display="none";}
-async function poll(){clearTimeout(pollTimer);if(!activeJob)return;try{const response=await fetch(`/api/jobs/${activeJob}`);const job=await response.json();if(!response.ok)throw new Error(job.detail||"Could not read project status.");if(job.status==="completed"){setStatus("Complete");$("progress").style.display="none";renderClips(job.clips||[]);$("run").disabled=false;return;}if(job.status==="failed"){showError(job.message||"Processing failed.");$("run").disabled=false;return;}setStatus(job.message||job.status,true);$("clipGrid").innerHTML='<div class="empty">'+escapeHtml(job.message||"Processing video…")+'<br><br>Whisper and video encoding can take several minutes on a CPU, especially on the first run.</div>';pollTimer=setTimeout(poll,2200);}catch(error){showError(error.message);$("run").disabled=false;}}
-function renderClips(clips){if(!clips.length){$("clipGrid").innerHTML='<div class="empty">No clip candidates were produced. Try shorter clip lengths or a video with more speech.</div>';return;}$("clipGrid").innerHTML=clips.map((clip,i)=>'<article class="clip"><video controls preload="metadata" playsinline src="'+clip.url+'"></video><div class="clip-meta"><div class="clip-title">'+escapeHtml(clip.title||("Highlight "+(i+1)))+'</div><div class="clip-sub">'+formatTime(clip.start)+' – '+formatTime(clip.end)+' · '+Math.round(clip.duration)+'s</div><div class="score-row"><span class="score">EDITORIAL SCORE '+clip.score+'/99</span><div class="actions"><a class="action" href="'+clip.url+'" download>MP4 ↓</a>'+(clip.subtitle_url?'<a class="action" href="'+clip.subtitle_url+'" download>SRT</a>':"")+'</div></div><div class="reason">'+escapeHtml(clip.reason||"")+'</div></div></article>').join("");}
+async function poll(){clearTimeout(pollTimer);if(!activeJob)return;try{const response=await fetch(`/api/jobs/${activeJob}`);const job=await response.json();if(!response.ok)throw new Error(job.detail||"Could not read project status.");if(job.status==="completed"){setStatus("Complete");$("progress").style.display="none";renderClips(job.clips||[],job.options?.aspect_ratio||"9:16");$("assetPanel").style.display="block";$("run").disabled=false;return;}if(job.status==="failed"){showError(job.message||"Processing failed.");$("run").disabled=false;return;}setStatus((job.message||job.status)+" · "+(job.progress||0)+"%",true);$("progress").firstElementChild.style.width=(job.progress||0)+"%";$("clipGrid").innerHTML='<div class="empty">'+escapeHtml(job.message||"Processing video…")+'<br><br>'+((job.progress||0)+"% complete. Whisper and video encoding can take several minutes on a CPU.")+'</div>';pollTimer=setTimeout(poll,2200);}catch(error){showError(error.message);$("run").disabled=false;}}
+function renderClips(clips, defaultRatio="9:16"){
+ if(!clips.length){$("clipGrid").innerHTML='<div class="empty">No clip candidates were produced. Try shorter clip lengths or a video with more speech.</div>';return;}
+ const ratioOptions=["9:16","4:5","1:1","16:9"].map(r=>'<option value="'+r+'"'+(r===defaultRatio?' selected':'')+'>'+r+'</option>').join("");
+ $("clipGrid").innerHTML=clips.map((clip,i)=>{
+  const n=i+1, title=escapeHtml(clip.title||("Highlight "+n));
+  return '<article class="clip" data-clip="'+n+'"><video controls preload="metadata" playsinline src="'+clip.url+'"></video><div class="clip-meta"><div class="clip-title">'+title+'</div><div class="clip-sub">'+formatTime(clip.start)+' – '+formatTime(clip.end)+' · '+Math.round(clip.duration)+'s</div><div class="score-row"><span class="score">EDITORIAL SCORE '+clip.score+'/99</span><div class="actions"><a class="action original-download" href="'+clip.url+'" download>Original MP4 ↓</a>'+(clip.subtitle_url?'<a class="action" href="'+clip.subtitle_url+'" download>SRT</a>':"")+'</div></div><div class="reason">'+escapeHtml(clip.reason||"")+'</div></div><div class="editor"><div class="step">QUICK EDIT · CLIP '+n+'</div><div class="editor-grid"><label>Start (seconds)<input class="edit-start" type="number" step="0.1" min="'+clip.start+'" max="'+clip.end+'" value="'+clip.start+'"></label><label>End (seconds)<input class="edit-end" type="number" step="0.1" min="'+clip.start+'" max="'+clip.end+'" value="'+clip.end+'"></label><label>Aspect ratio<select class="edit-ratio">'+ratioOptions+'</select></label><label>Caption position<select class="caption-position"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select></label><label>Caption font size<input class="caption-size" type="number" min="12" max="48" value="18"></label><label>Music volume<input class="music-volume" type="number" min="0" max="1" step="0.05" value="0.18"></label><label class="edit-title">Title overlay<input class="edit-title-input" type="text" maxlength="100" placeholder="Optional title shown on the video"></label><label><input class="burn-captions" type="checkbox" '+(clip.subtitle_url?'checked':'')+'> Burn captions</label></div><button class="edit-button">Render edited version</button><div class="asset-result edit-result"></div></div></article>';
+ }).join("");
+ $("clipGrid").querySelectorAll(".edit-button").forEach(button=>button.addEventListener("click",()=>renderEditedClip(button)));
+}
+async function renderEditedClip(button){
+ const card=button.closest(".clip"), clipNumber=Number(card.dataset.clip);
+ const start=Number(card.querySelector(".edit-start").value), end=Number(card.querySelector(".edit-end").value);
+ const payload={
+  start,end,aspect_ratio:card.querySelector(".edit-ratio").value,
+  burn_captions:card.querySelector(".burn-captions").checked,
+  caption_position:card.querySelector(".caption-position").value,
+  caption_font_size:Number(card.querySelector(".caption-size").value),
+  title:card.querySelector(".edit-title-input").value,
+  music_volume:Number(card.querySelector(".music-volume").value)
+ };
+ button.disabled=true;button.textContent="Rendering edit…";
+ const message=card.querySelector(".edit-result");message.textContent="Rendering with FFmpeg…";
+ try{
+  const response=await fetch('/api/jobs/'+activeJob+'/clips/'+clipNumber+'/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const data=await response.json();if(!response.ok)throw new Error(data.detail||"Could not render edit.");
+  const video=card.querySelector("video");video.src=data.clip.edited_url;video.load();
+  const old=card.querySelector(".edited-download");if(old)old.remove();
+  const link=document.createElement("a");link.className="action edited-download";link.href=data.clip.edited_url;link.download="clip_"+String(clipNumber).padStart(2,"0")+"_edited.mp4";link.textContent="Edited MP4 ↓";card.querySelector(".actions").appendChild(link);
+  if(data.clip.edit_settings&&data.clip.edit_settings.burn_captions&&data.edited.subtitle_url){
+    const srt=document.createElement("a");srt.className="action edited-srt";srt.href=data.edited.subtitle_url;srt.download="clip_"+String(clipNumber).padStart(2,"0")+"_edited.srt";srt.textContent="Edited SRT";card.querySelector(".actions").appendChild(srt);
+  }
+  message.textContent="Edited version ready. Preview above or download it.";
+ }catch(error){message.textContent=error.message;}
+ finally{button.disabled=false;button.textContent="Render edited version";}
+}
+async function uploadProjectAssets(){
+ if(!activeJob)return;
+ const logo=$("logoAsset").files[0],music=$("musicAsset").files[0];
+ if(!logo&&!music){$("assetResult").textContent="Choose a logo or music file first.";return;}
+ $("uploadAssets").disabled=true;$("assetResult").textContent="Uploading assets…";
+ try{
+  for(const [file,endpoint] of [[logo,"logo"],[music,"music"]]){
+   if(!file)continue;const form=new FormData();form.append("file",file);
+   const response=await fetch('/api/jobs/'+activeJob+'/'+endpoint,{method:"POST",body:form});
+   const data=await response.json();if(!response.ok)throw new Error(data.detail||"Asset upload failed.");
+  }
+  $("assetResult").textContent="Assets saved. Render an edited clip to apply them.";
+ }catch(error){$("assetResult").textContent=error.message;}
+ finally{$("uploadAssets").disabled=false;}
+}
+$("uploadAssets").addEventListener("click",uploadProjectAssets);
 function formatTime(seconds){const m=Math.floor(seconds/60),s=Math.floor(seconds%60);return String(m).padStart(2,"0")+":"+String(s).padStart(2,"0");}
 function escapeHtml(value){return String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 </script>
