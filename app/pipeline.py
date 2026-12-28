@@ -64,6 +64,65 @@ def probe_audio(source: Path) -> None:
         raise RuntimeError("The uploaded file does not contain a readable audio stream.")
 
 
+def _audio_energy_by_second(source: Path) -> list[float]:
+    """Return one RMS energy sample per second using a low-bitrate mono FFmpeg decode."""
+    import array
+    import math
+    import sys
+
+    completed = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(source), "-vn", "-ac", "1",
+         "-ar", "4000", "-f", "s16le", "pipe:1"],
+        capture_output=True,
+        timeout=60 * 30,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace")[-800:]
+        raise RuntimeError(f"Could not analyze source audio: {detail}")
+    samples = array.array("h")
+    samples.frombytes(completed.stdout[: len(completed.stdout) - (len(completed.stdout) % 2)])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    per_second = 4000
+    energies: list[float] = []
+    for offset in range(0, len(samples), per_second):
+        chunk = samples[offset:offset + per_second]
+        if not chunk:
+            continue
+        mean_square = sum(sample * sample for sample in chunk) / len(chunk)
+        energies.append(math.sqrt(mean_square))
+    return energies
+
+
+def _apply_audio_energy(
+    candidates: list[dict[str, Any]], energy_by_second: list[float]
+) -> None:
+    """Add a small relative RMS bonus; never replace the transcript ranking."""
+    if not candidates or not energy_by_second:
+        return
+    import math
+
+    values: list[float] = []
+    for candidate in candidates:
+        first = max(0, int(candidate["start"]))
+        last = max(first + 1, math.ceil(candidate["end"]))
+        samples = energy_by_second[first:last]
+        value = sum(samples) / len(samples) if samples else 0.0
+        candidate["audio_energy"] = round(value, 2)
+        values.append(value)
+    baseline = statistics.median(values)
+    peak = max(values)
+    spread = peak - baseline
+    if spread <= 1e-6:
+        return
+    for candidate, value in zip(candidates, values):
+        bonus = round(6 * max(0.0, min(1.0, (value - baseline) / spread)))
+        candidate["audio_energy_bonus"] = bonus
+        if bonus:
+            candidate["score"] = min(99, int(candidate["score"]) + bonus)
+            candidate["reason"] = candidate.get("reason", "").rstrip() + ", elevated audio energy"
+
+
 def transcribe(source: Path, language: str) -> tuple[list[Word], str]:
     """Run local Whisper. The model is loaded once and cached by CTranslate2."""
     global _MODEL
@@ -457,6 +516,11 @@ def process_video(
         candidates = _fallback_windows(
             duration, options["min_seconds"], options["max_seconds"], options["clip_count"]
         )
+    try:
+        _apply_audio_energy(candidates, _audio_energy_by_second(source_path))
+    except Exception:
+        # Audio analysis is an optional ranking signal; it must not block video exports.
+        pass
     if not candidates:
         raise RuntimeError(
             "No suitable clips were found. Try shorter clip lengths or a video with more speech."
