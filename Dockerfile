@@ -9,12 +9,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WHISPER_COMPUTE_TYPE=int8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg libgomp1 ca-certificates && \
+    ffmpeg libgomp1 ca-certificates fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
 COPY requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-reframe.txt
 COPY app ./app
 RUN mkdir -p /srv/storage/uploads /srv/storage/clips
 
