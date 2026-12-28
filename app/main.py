@@ -53,12 +53,15 @@ class ClipEdit(BaseModel):
     caption_font_size: int = Field(default=18, ge=12, le=48)
     title: str = Field(default="", max_length=100)
     music_volume: float = Field(default=0.18, ge=0.0, le=1.0)
+    caption_text: str = Field(default="", max_length=2000)
+    broll_start: float = Field(default=0.0, ge=0.0)
+    broll_end: float | None = Field(default=None, gt=0.0)
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value for key, value in job.items()
-        if key not in {"source_path", "transcript_words", "music_path"}
+        if key not in {"source_path", "transcript_words", "music_path", "logo_path", "broll_path"}
     }
 
 
@@ -237,6 +240,11 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
         raise HTTPException(400, "Edited times must stay within the selected clip and leave at least 3 seconds.")
     if end - start > 180:
         raise HTTPException(400, "Edited clips cannot exceed 180 seconds.")
+    if edit.broll_start > end - start or (
+        edit.broll_end is not None
+        and (edit.broll_end <= edit.broll_start or edit.broll_end > end - start)
+    ):
+        raise HTTPException(400, "B-roll timing must fit inside the edited clip duration.")
 
     output_dir = CLIPS / job_id
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -260,6 +268,10 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
             logo_path=Path(job["logo_path"]) if job.get("logo_path") else None,
             music_path=Path(job["music_path"]) if job.get("music_path") else None,
             music_volume=edit.music_volume,
+            broll_path=Path(job["broll_path"]) if job.get("broll_path") else None,
+            broll_start=edit.broll_start,
+            broll_end=edit.broll_end,
+            caption_text=edit.caption_text,
         )
     except Exception as exc:
         logging.exception("Clip edit failed for %s/%s", job_id, clip_number)
@@ -344,6 +356,43 @@ async def upload_music(job_id: str, file: UploadFile = File(...)) -> dict[str, s
     return {"status": "ok", "message": "Background music saved for future clip renders."}
 
 
+@app.post("/api/jobs/{job_id}/broll")
+async def upload_broll(job_id: str, file: UploadFile = File(...)) -> dict[str, str]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job or job["status"] != "completed":
+        raise HTTPException(409, "A completed project is required before adding B-roll.")
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(415, "B-roll must be a supported video file.")
+    destination = UPLOADS / f"{job_id}_broll{extension}"
+    total = 0
+    try:
+        with destination.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > 200 * 1024 * 1024:
+                    raise HTTPException(413, "B-roll file must be 200 MB or smaller.")
+                output.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "The B-roll file is empty.")
+        # Reject arbitrary data renamed with a video extension before it reaches FFmpeg.
+        from .pipeline import probe_video
+        probe_video(destination)
+    except Exception as exc:
+        destination.unlink(missing_ok=True)
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(415, "The uploaded B-roll file is not a readable video.") from exc
+    finally:
+        await file.close()
+    with _jobs_lock:
+        job["broll_path"] = str(destination)
+        save_job(job)
+    return {"status": "ok", "message": "B-roll video saved for clip overlays."}
+
+
 @app.get("/files/{job_id}/{filename}")
 async def get_clip(job_id: str, filename: str) -> FileResponse:
     if not JOB_ID_RE.fullmatch(job_id) or not CLIP_FILE_RE.fullmatch(filename):
@@ -380,7 +429,7 @@ async def delete_project(job_id: str) -> dict[str, bool]:
     if not deleted:
         raise HTTPException(404, "Project not found.")
     Path(deleted["source_path"]).unlink(missing_ok=True)
-    for asset_key in ("logo_path", "music_path"):
+    for asset_key in ("logo_path", "music_path", "broll_path"):
         if deleted.get(asset_key):
             Path(deleted[asset_key]).unlink(missing_ok=True)
     shutil.rmtree(CLIPS / job_id, ignore_errors=True)
