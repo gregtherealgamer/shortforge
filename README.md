@@ -99,6 +99,12 @@ Projects and job results are persisted in SQLite and interrupted jobs are re-que
 5. OAuth-based scheduling and publishing integrations with supported social platforms.
 6. Translation, voice dubbing/lip-sync providers, and NLE interchange formats (Premiere/Resolve).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/CONTRIBUTING_TESTS.md](docs/CONTRIBUTING_TESTS.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Use the GitHub bug and feature templates so reports include reproducible details without sharing private footage.
+
+Current implemented behavior and remaining work are tracked in [docs/DEVELOPMENT_STATUS.md](docs/DEVELOPMENT_STATUS.md).
+
 ## Development
 
 ```bash
