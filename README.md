@@ -36,6 +36,8 @@ python -m venv .venv
 source .venv/bin/activate
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+# Optional face-aware crop anchoring
+pip install -r requirements-reframe.txt
 uvicorn app.main:app --reload
 ```
 
@@ -79,9 +81,9 @@ If faster-whisper is unavailable, ShortForge falls back to evenly spaced time wi
 
 ## Current limitations
 
-This is a functional starter, not feature parity with a commercial editing platform. It does **not** yet include face detection or active-speaker tracking, an interactive multitrack editor, AI B-roll, dubbing, direct social publishing, team workspaces, durable job persistence, or multi-user authentication. Exports currently use a centered crop.
+This is an early-stage product, not feature parity with a commercial editing platform. The current editor supports trim-range changes, title overlays, caption placement/size, aspect ratio, optional logo overlays, and a background music bed. OpenCV face-aware anchoring is optional and uses a sampled face position per clip; it is not continuous face or active-speaker tracking.
 
-Jobs are kept in process memory, so restarting the server clears the project list. Use this version only on a trusted local machine or behind your own authentication/reverse proxy. Do not expose the unauthenticated upload service directly to the public internet.
+Projects and job results are persisted in SQLite and interrupted jobs are re-queued after restart. The app still has no accounts, multi-user isolation, or authentication. Run it locally or behind an authenticated reverse proxy; never expose the unauthenticated upload API directly to the public internet. The Docker Compose port is bound to localhost by default.
 
 ## Roadmap
 
