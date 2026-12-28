@@ -290,6 +290,80 @@ def _escape_filter_path(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
 
 
+def write_word_ass(
+    words: list[Word] | list[dict[str, Any]],
+    start: float,
+    end: float,
+    destination: Path,
+    style: str = "classic",
+    animation: str = "none",
+    position: str = "bottom",
+    font_size: int = 64,
+) -> None:
+    """Write one timed ASS event per word so word edits and styling survive render."""
+    styles = {
+        "classic": ("&H00FFFFFF", "&H80000000", 1, 2, 0),
+        "bold": ("&H0000FFFF", "&H80000000", 1, 3, -1),
+        "boxed": ("&H00FFFFFF", "&H80000000", 3, 2, -1),
+    }
+    if style not in styles or animation not in {"none", "fade", "pop"}:
+        raise ValueError("Unsupported caption style or animation.")
+    primary, outline, border_style, outline_width, bold = styles[style]
+    normalized = [
+        item if isinstance(item, Word) else Word(
+            float(item["start"]), float(item["end"]), str(item["text"])
+        )
+        for item in words
+    ]
+    alignment = {"bottom": 2, "middle": 5, "top": 8}[position]
+    margin_v = 150 if position == "bottom" else 60
+    if animation == "fade":
+        anim_tag = r"\fad(100,100)"
+    elif animation == "pop":
+        anim_tag = r"\fscx80\fscy80\t(0,100,\fscx100\fscy100)"
+    else:
+        anim_tag = ""
+
+    def ass_time(seconds: float) -> str:
+        centiseconds = max(0, int(seconds * 100))
+        hours, remainder = divmod(centiseconds, 360000)
+        minutes, remainder = divmod(remainder, 6000)
+        whole_seconds, fraction = divmod(remainder, 100)
+        return f"{hours}:{minutes:02}:{whole_seconds:02}.{fraction:02}"
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Word,Arial,{font_size},{primary},&H000000FF,{outline},&H80000000,{bold},0,0,0,100,100,0,0,"
+        f"{border_style},{outline_width},1,{alignment},60,60,{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for word in normalized:
+        if word.end <= start or word.start >= end or not word.text.strip():
+            continue
+        local_start = max(0.0, word.start - start)
+        local_end = min(end - start, word.end - start)
+        safe_text = (
+            word.text.replace("\r", " ").replace("\n", " ")
+            .replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
+        )
+        override = f"{{{anim_tag}}}" if anim_tag else ""
+        lines.append(
+            f"Dialogue: 0,{ass_time(local_start)},{ass_time(local_end)},Word,,0,0,0,,"
+            f"{override}{safe_text}"
+        )
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def _render_command(
     source_path: Path,
     output_path: Path,
@@ -309,6 +383,13 @@ def _render_command(
     broll_path: Path | None = None,
     broll_start: float = 0.0,
     broll_end: float | None = None,
+    source_volume: float = 1.0,
+    logo_position: str = "bottom-right",
+    broll_position: str = "full-frame",
+    text_overlay: str = "",
+    text_overlay_start: float = 0.0,
+    text_overlay_end: float | None = None,
+    transition: str = "none",
 ) -> list[str]:
     output_dir = output_path.parent
     filters = [
@@ -319,19 +400,40 @@ def _render_command(
     if subtitle_path:
         alignment = {"bottom": 2, "middle": 5, "top": 8}[caption_position]
         margin = 85 if caption_position == "bottom" else 40
-        filters.append(
-            f"subtitles={_escape_filter_path(subtitle_path.name)}:"
-            f"force_style='FontName=Arial,FontSize={caption_font_size},"
-            f"PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,"
-            f"Outline=2,Shadow=1,Alignment={alignment},MarginV={margin}'"
-        )
+        if subtitle_path.suffix.lower() == ".ass":
+            subtitle_filter = (
+                f"subtitles={_escape_filter_path(subtitle_path.name)}:"
+                f"force_style='FontSize={caption_font_size},Alignment={alignment},MarginV={margin}'"
+            )
+        else:
+            subtitle_filter = (
+                f"subtitles={_escape_filter_path(subtitle_path.name)}:"
+                f"force_style='FontName=Arial,FontSize={caption_font_size},"
+                f"PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,"
+                f"Outline=2,Shadow=1,Alignment={alignment},MarginV={margin}'"
+            )
+        filters.append(subtitle_filter)
     if title.strip():
         title_file = output_dir / (output_path.stem + "_title.txt")
         title_file.write_text(title.strip().replace(chr(13), " ").replace(chr(10), " "), encoding="utf-8")
         filters.append(
             f"drawtext=textfile={_escape_filter_path(title_file.name)}:"
-            "fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
+            "expansion=none:fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
             "boxborderw=18:x=(w-text_w)/2:y=70"
+        )
+    if text_overlay.strip():
+        overlay_file = output_dir / (output_path.stem + "_overlay.txt")
+        overlay_file.write_text(
+            text_overlay.strip().replace(chr(13), " ").replace(chr(10), " "),
+            encoding="utf-8",
+        )
+        overlay_start = max(0.0, text_overlay_start)
+        overlay_end = min(end - start, text_overlay_end if text_overlay_end is not None else end - start)
+        filters.append(
+            f"drawtext=textfile={_escape_filter_path(overlay_file.name)}:"
+            "expansion=none:fontcolor=white:fontsize=44:box=1:boxcolor=black@0.55:boxborderw=14:"
+            "x=(w-text_w)/2:y=h*0.68:"
+            f"enable='between(t,{overlay_start:.3f},{overlay_end:.3f})'"
         )
 
     command = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source_path)]
@@ -354,14 +456,26 @@ def _render_command(
 
     complex_parts: list[str] = []
     needs_video_graph = bool(logo_path or broll_path or music_path)
+    fade_filter = None
+    if transition == "fade":
+        fade_duration = min(1.0, (end - start) / 3)
+        fade_filter = f"fade=t=out:st={end - start - fade_duration:.3f}:d={fade_duration:.3f}"
+        if not needs_video_graph:
+            filters.append(fade_filter)
     if needs_video_graph:
         complex_parts.append(f"[0:v]{','.join(filters)}[base]")
         current_video = "base"
         if logo_path:
             complex_parts.append(f"[{logo_index}:v]scale=220:-1[logo]")
             next_video = "withlogo" if broll_path else "vout"
+            positions = {
+                "top-left": "36:36",
+                "top-right": "W-w-36:36",
+                "bottom-left": "36:H-h-36",
+                "bottom-right": "W-w-36:H-h-36",
+            }
             complex_parts.append(
-                f"[{current_video}][logo]overlay=W-w-36:H-h-36:shortest=1[{next_video}]"
+                f"[{current_video}][logo]overlay={positions[logo_position]}:shortest=1[{next_video}]"
             )
             current_video = next_video
         if broll_path:
@@ -370,18 +484,36 @@ def _render_command(
                 "1:1": (1080, 1080), "16:9": (1920, 1080),
             }
             out_width, out_height = dimensions[aspect_ratio]
-            complex_parts.append(
-                f"[{broll_index}:v]scale={out_width}:{out_height}:"
-                f"force_original_aspect_ratio=increase,crop={out_width}:{out_height}[broll]"
-            )
+            if broll_position == "full-frame":
+                broll_filter = (
+                    f"scale={out_width}:{out_height}:"
+                    f"force_original_aspect_ratio=increase,crop={out_width}:{out_height}"
+                )
+                broll_xy = "0:0"
+            else:
+                broll_width = out_width // 3
+                broll_height = out_height // 3
+                broll_filter = (
+                    f"scale={broll_width}:{broll_height}:"
+                    "force_original_aspect_ratio=decrease"
+                )
+                broll_xy = {
+                    "top-left": "36:36",
+                    "top-right": "W-w-36:36",
+                    "bottom-left": "36:H-h-36",
+                    "bottom-right": "W-w-36:H-h-36",
+                }[broll_position]
+            complex_parts.append(f"[{broll_index}:v]{broll_filter}[broll]")
             local_start = max(0.0, broll_start)
             local_end = min(end - start, broll_end if broll_end is not None else end - start)
             complex_parts.append(
-                f"[{current_video}][broll]overlay=0:0:"
+                f"[{current_video}][broll]overlay={broll_xy}:"
                 f"enable='between(t,{local_start:.3f},{local_end:.3f})':shortest=1[vout]"
             )
         elif not logo_path:
             complex_parts.append("[base]null[vout]")
+        if fade_filter:
+            complex_parts.append(f"[vout]{fade_filter}[vfinal]")
 
     if music_path:
         # Keep original speech when present; mix a quieter music bed underneath.
@@ -391,7 +523,7 @@ def _render_command(
         ])
         has_source_audio = bool(json.loads(probe).get("streams"))
         if has_source_audio:
-            complex_parts.append("[0:a:0]volume=1.0[original_audio]")
+            complex_parts.append(f"[0:a:0]volume={source_volume:.3f}[original_audio]")
             complex_parts.append(
                 f"[{music_index}:a:0]volume={max(0.0, min(1.0, music_volume)):.3f},"
                 f"atrim=duration={end - start:.3f}[background_audio]"
@@ -407,10 +539,15 @@ def _render_command(
             )
 
     if needs_video_graph:
-        command.extend(["-filter_complex", ";".join(complex_parts), "-map", "[vout]"])
+        command.extend([
+            "-filter_complex", ";".join(complex_parts),
+            "-map", "[vfinal]" if transition == "fade" else "[vout]",
+        ])
         command.extend(["-map", "[aout]"] if music_path else ["-map", "0:a?"])
     else:
         command.extend(["-vf", ",".join(filters), "-map", "0:v:0", "-map", "0:a?"])
+    if not music_path and source_volume != 1.0:
+        command.extend(["-af", f"volume={source_volume:.3f}"])
 
     command.extend([
         "-c:v", "libx264",
@@ -452,6 +589,16 @@ def render_clip(
     broll_start: float = 0.0,
     broll_end: float | None = None,
     caption_text: str = "",
+    caption_words: list[dict[str, Any]] | None = None,
+    caption_style: str = "classic",
+    caption_animation: str = "none",
+    source_volume: float = 1.0,
+    logo_position: str = "bottom-right",
+    broll_position: str = "full-frame",
+    text_overlay: str = "",
+    text_overlay_start: float = 0.0,
+    text_overlay_end: float | None = None,
+    transition: str = "none",
 ) -> dict[str, Any]:
     if not source_path.is_file():
         raise RuntimeError("The original source video is missing.")
@@ -465,13 +612,25 @@ def render_clip(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     subtitle_path = None
     subtitle_url = None
-    if burn_captions and (caption_text.strip() or words):
-        subtitle_path = output_path.with_suffix(".srt")
-        if caption_text.strip():
+    if burn_captions and (caption_text.strip() or words or caption_words is not None):
+        if caption_words is not None and not caption_text.strip():
+            subtitle_path = output_path.with_suffix(".ass")
+            write_word_ass(
+                caption_words, start, end, subtitle_path,
+                style=caption_style, animation=caption_animation,
+                position=caption_position, font_size=caption_font_size,
+            )
+            srt_path = output_path.with_suffix(".srt")
+            write_srt(caption_words, start, end, srt_path)
+            subtitle_url = f"/subtitles/{output_path.parent.name}/{srt_path.name}"
+        elif caption_text.strip():
+            subtitle_path = output_path.with_suffix(".srt")
             write_custom_srt(caption_text, end - start, subtitle_path)
         else:
+            subtitle_path = output_path.with_suffix(".srt")
             write_srt(words, start, end, subtitle_path)
-        subtitle_url = f"/subtitles/{output_path.parent.name}/{subtitle_path.name}"
+        if subtitle_path.suffix == ".srt":
+            subtitle_url = f"/subtitles/{output_path.parent.name}/{subtitle_path.name}"
 
     command = _render_command(
         source_path, output_path, start, end, aspect_ratio,
@@ -480,6 +639,10 @@ def render_clip(
         caption_position, caption_font_size, title, face_aware,
         logo_path=logo_path, music_path=music_path, music_volume=music_volume,
         broll_path=broll_path, broll_start=broll_start, broll_end=broll_end,
+        source_volume=source_volume, logo_position=logo_position,
+        broll_position=broll_position, text_overlay=text_overlay,
+        text_overlay_start=text_overlay_start, text_overlay_end=text_overlay_end,
+        transition=transition,
     )
     _run(command, cwd=output_path.parent)
     return {

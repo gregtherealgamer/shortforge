@@ -52,6 +52,12 @@ class AuthPayload(BaseModel):
     api_key: str = Field(min_length=1, max_length=512)
 
 
+class CaptionWord(BaseModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    text: str = Field(max_length=100)
+
+
 class ClipEdit(BaseModel):
     start: float | None = Field(default=None, ge=0)
     end: float | None = Field(default=None, gt=0)
@@ -64,6 +70,16 @@ class ClipEdit(BaseModel):
     caption_text: str = Field(default="", max_length=2000)
     broll_start: float = Field(default=0.0, ge=0.0)
     broll_end: float | None = Field(default=None, gt=0.0)
+    caption_words: list[CaptionWord] | None = Field(default=None, max_length=1000)
+    caption_style: Literal["classic", "bold", "boxed"] = "classic"
+    caption_animation: Literal["none", "fade", "pop"] = "none"
+    source_volume: float = Field(default=1.0, ge=0.0, le=1.0)
+    logo_position: Literal["top-left", "top-right", "bottom-left", "bottom-right"] = "bottom-right"
+    broll_position: Literal["full-frame", "top-left", "top-right", "bottom-left", "bottom-right"] = "full-frame"
+    text_overlay: str = Field(default="", max_length=200)
+    text_overlay_start: float = Field(default=0.0, ge=0.0)
+    text_overlay_end: float | None = Field(default=None, gt=0.0)
+    transition: Literal["none", "fade"] = "none"
 
 
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -267,6 +283,18 @@ async def get_project(job_id: str) -> dict[str, Any]:
     return _public_job(job)
 
 
+@app.get("/api/jobs/{job_id}/editor-data")
+async def get_editor_data(job_id: str) -> dict[str, Any]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Project not found.")
+    if job["status"] != "completed":
+        raise HTTPException(409, "Wait until the project finishes processing before editing clips.")
+    return {"transcript_words": job.get("transcript_words", [])}
+
+
 @app.get("/api/jobs/{job_id}/timeline.fcpxml")
 def export_timeline(job_id: str) -> Response:
     if not JOB_ID_RE.fullmatch(job_id):
@@ -309,6 +337,17 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
         raise HTTPException(400, "Edited times must stay within the selected clip and leave at least 3 seconds.")
     if end - start > 180:
         raise HTTPException(400, "Edited clips cannot exceed 180 seconds.")
+    if edit.text_overlay_start > end - start or (
+        edit.text_overlay_end is not None
+        and (edit.text_overlay_end <= edit.text_overlay_start or edit.text_overlay_end > end - start)
+    ):
+        raise HTTPException(400, "Text overlay timing must fit inside the edited clip duration.")
+    if edit.caption_words is not None:
+        previous_start = start
+        for word in edit.caption_words:
+            if word.start < start or word.end > end or word.end <= word.start or word.start < previous_start:
+                raise HTTPException(400, "Edited caption words must be ordered and fit inside the selected clip.")
+            previous_start = word.start
     if edit.broll_start > end - start or (
         edit.broll_end is not None
         and (edit.broll_end <= edit.broll_start or edit.broll_end > end - start)
@@ -341,6 +380,18 @@ def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
             broll_start=edit.broll_start,
             broll_end=edit.broll_end,
             caption_text=edit.caption_text,
+            caption_words=[
+                word.model_dump() for word in edit.caption_words
+            ] if edit.caption_words is not None else None,
+            caption_style=edit.caption_style,
+            caption_animation=edit.caption_animation,
+            source_volume=edit.source_volume,
+            logo_position=edit.logo_position,
+            broll_position=edit.broll_position,
+            text_overlay=edit.text_overlay,
+            text_overlay_start=edit.text_overlay_start,
+            text_overlay_end=edit.text_overlay_end,
+            transition=edit.transition,
         )
     except Exception as exc:
         logging.exception("Clip edit failed for %s/%s", job_id, clip_number)
