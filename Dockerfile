@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
-COPY requirements.txt ./requirements.txt
+COPY requirements.txt requirements-reframe.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -r requirements-reframe.txt
 COPY app ./app
 RUN mkdir -p /srv/storage/uploads /srv/storage/clips
