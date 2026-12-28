@@ -2,82 +2,137 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from .pipeline import process_video
+from .pipeline import process_video, render_clip
+from .storage import delete_job as db_delete_job
+from .storage import get_job, list_jobs as db_list_jobs, recover_interrupted_jobs, save_job
 
 ROOT = Path(__file__).resolve().parent.parent
 STORAGE = Path(os.getenv("STORAGE_DIR", ROOT / "storage")).resolve()
 UPLOADS = STORAGE / "uploads"
 CLIPS = STORAGE / "clips"
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "2048"))
+MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "2048")))
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+CLIP_FILE_RE = re.compile(r"^clip_\d{2}(?:_edited)?\.mp4$")
+SRT_FILE_RE = re.compile(r"^clip_\d{2}(?:_edited)?\.srt$")
 
 for directory in (UPLOADS, CLIPS):
     directory.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="ShortForge",
-    version="0.1.0",
+    version="0.2.0",
     description="A local-first, open-source long-video-to-shorts studio",
 )
 app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
 
-_jobs: dict[str, dict[str, Any]] = {}
-_jobs_lock = threading.Lock()
+_jobs_lock = threading.RLock()
 _executor = ThreadPoolExecutor(max_workers=max(1, int(os.getenv("WORKERS", "1"))))
 
 
+class ClipEdit(BaseModel):
+    start: float | None = Field(default=None, ge=0)
+    end: float | None = Field(default=None, gt=0)
+    aspect_ratio: Literal["9:16", "4:5", "1:1", "16:9"] | None = None
+    burn_captions: bool = True
+    caption_position: Literal["top", "middle", "bottom"] = "bottom"
+    caption_font_size: int = Field(default=18, ge=12, le=48)
+    title: str = Field(default="", max_length=100)
+
+
 def _public_job(job: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in job.items() if key != "source_path"}
+    return {
+        key: value for key, value in job.items()
+        if key not in {"source_path", "transcript_words", "music_path"}
+    }
+
+
+def _progress(job_id: str, value: int, message: str) -> None:
+    with _jobs_lock:
+        job = get_job(job_id)
+        if not job:
+            return
+        job["progress"] = max(0, min(100, int(value)))
+        job["message"] = message
+        job["status"] = "processing"
+        save_job(job)
 
 
 def _run_job(job_id: str) -> None:
     with _jobs_lock:
-        job = _jobs.get(job_id)
+        job = get_job(job_id)
         if not job:
             return
         job["status"] = "processing"
-        job["message"] = "Inspecting video and finding candidate moments…"
+        job["progress"] = 1
+        job["message"] = "Starting video analysis…"
+        save_job(job)
     try:
+        source = Path(job["source_path"])
+        if not source.is_file():
+            raise RuntimeError("The uploaded source video is missing. Please upload it again.")
         results = process_video(
-            source_path=Path(job["source_path"]),
+            source_path=source,
             job_id=job_id,
             output_dir=CLIPS / job_id,
             options=job["options"],
+            progress_callback=lambda value, message: _progress(job_id, value, message),
         )
         with _jobs_lock:
-            job = _jobs[job_id]
-            job["status"] = "completed"
-            job["message"] = f"Created {len(results['clips'])} clip(s)."
-            job["duration"] = results.get("duration")
-            job["transcript"] = results.get("transcript", "")
-            job["clips"] = results["clips"]
+            current = get_job(job_id)
+            if not current:
+                return
+            current["status"] = "completed"
+            current["progress"] = 100
+            current["message"] = f"Created {len(results['clips'])} clip(s)."
+            current["duration"] = results.get("duration")
+            current["transcript"] = results.get("transcript", "")
+            current["transcript_words"] = results.get("transcript_words", [])
+            current["video"] = {
+                "width": results.get("width"),
+                "height": results.get("height"),
+            }
+            current["clips"] = results["clips"]
+            save_job(current)
     except Exception as exc:
         logging.exception("Processing failed for job %s", job_id)
         with _jobs_lock:
-            if job_id in _jobs:
-                _jobs[job_id]["status"] = "failed"
-                _jobs[job_id]["message"] = str(exc)[:600]
+            current = get_job(job_id)
+            if current:
+                current["status"] = "failed"
+                current["message"] = str(exc)[:600]
+                current["progress"] = 0
+                save_job(current)
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.on_event("startup")
+def resume_interrupted_jobs() -> None:
+    for job_id in recover_interrupted_jobs():
+        _executor.submit(_run_job, job_id)
+
+
+@app.get("/")
 async def home() -> FileResponse:
     return FileResponse(ROOT / "app" / "static" / "index.html")
 
 
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "name": "ShortForge"}
+    return {"status": "ok", "name": "ShortForge", "version": "0.2.0"}
 
 
 @app.post("/api/jobs")
@@ -90,7 +145,8 @@ async def create_job(
     prompt: str = Form(""),
     language: str = Form("auto"),
 ) -> dict[str, Any]:
-    extension = Path(file.filename or "video.mp4").suffix.lower()
+    original_name = Path(file.filename or "video.mp4").name
+    extension = Path(original_name).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(415, f"Unsupported video extension: {extension or '(none)'}")
     if not 1 <= clip_count <= 30:
@@ -99,6 +155,8 @@ async def create_job(
         raise HTTPException(400, "Clip duration must be 8–180 seconds, with minimum ≤ maximum.")
     if aspect_ratio not in {"9:16", "1:1", "4:5", "16:9"}:
         raise HTTPException(400, "Unsupported aspect ratio.")
+    if language != "auto" and not re.fullmatch(r"[a-z]{2,3}", language):
+        raise HTTPException(400, "Language must be 'auto' or a language code such as 'en'.")
 
     job_id = uuid.uuid4().hex[:12]
     destination = UPLOADS / f"{job_id}{extension}"
@@ -110,6 +168,8 @@ async def create_job(
                 if total > MAX_UPLOAD_MB * 1024 * 1024:
                     raise HTTPException(413, f"Upload exceeds the {MAX_UPLOAD_MB} MB limit.")
                 output.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "The uploaded file is empty.")
     except Exception:
         destination.unlink(missing_ok=True)
         raise
@@ -121,50 +181,97 @@ async def create_job(
         "min_seconds": min_seconds,
         "max_seconds": max_seconds,
         "aspect_ratio": aspect_ratio,
-        "prompt": prompt.strip(),
+        "prompt": prompt.strip()[:2000],
         "language": language,
     }
     job = {
         "id": job_id,
-        "filename": Path(file.filename or "video").name,
+        "filename": original_name,
         "status": "queued",
         "message": "Queued for processing…",
         "progress": 0,
-        "created_at": __import__("datetime").datetime.now().astimezone().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "options": options,
         "source_path": str(destination),
         "clips": [],
     }
     with _jobs_lock:
-        _jobs[job_id] = job
+        save_job(job)
     _executor.submit(_run_job, job_id)
     return _public_job(job)
 
 
 @app.get("/api/jobs")
 async def list_jobs() -> list[dict[str, Any]]:
-    with _jobs_lock:
-        ordered = sorted(_jobs.values(), key=lambda item: item["created_at"], reverse=True)
-        return [_public_job(job) for job in ordered]
+    return [_public_job(job) for job in db_list_jobs()]
 
 
 @app.get("/api/jobs/{job_id}")
-async def get_job(job_id: str) -> dict[str, Any]:
-    with _jobs_lock:
-        job = _jobs.get(job_id)
-        if not job:
-            raise HTTPException(404, "Project not found.")
-        return _public_job(job)
+async def get_project(job_id: str) -> dict[str, Any]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Project not found.")
+    return _public_job(job)
+
+
+@app.post("/api/jobs/{job_id}/clips/{clip_number}/render")
+def edit_clip(job_id: str, clip_number: int, edit: ClipEdit) -> dict[str, Any]:
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "Project not found.")
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Project not found.")
+    if job["status"] != "completed":
+        raise HTTPException(409, "Wait until the project finishes processing before editing clips.")
+    clips = job.get("clips", [])
+    if clip_number < 1 or clip_number > len(clips):
+        raise HTTPException(404, "Clip not found.")
+
+    clip = clips[clip_number - 1]
+    start = clip["start"] if edit.start is None else edit.start
+    end = clip["end"] if edit.end is None else edit.end
+    if start < clip["start"] or end > clip["end"] or end - start < 3:
+        raise HTTPException(400, "Edited times must stay within the selected clip and leave at least 3 seconds.")
+    if end - start > 180:
+        raise HTTPException(400, "Edited clips cannot exceed 180 seconds.")
+
+    output_dir = CLIPS / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"clip_{clip_number:02}_edited.mp4"
+    source = Path(job["source_path"])
+    if not source.is_file():
+        raise HTTPException(410, "Original source is no longer available. Re-upload the video to edit.")
+
+    try:
+        rendered = render_clip(
+            source_path=source,
+            output_path=output_path,
+            start=start,
+            end=end,
+            aspect_ratio=edit.aspect_ratio or job["options"]["aspect_ratio"],
+            words=job.get("transcript_words", []),
+            burn_captions=edit.burn_captions,
+            caption_position=edit.caption_position,
+            caption_font_size=edit.caption_font_size,
+            title=edit.title,
+        )
+    except Exception as exc:
+        logging.exception("Clip edit failed for %s/%s", job_id, clip_number)
+        raise HTTPException(422, f"Could not render this edit: {str(exc)[:400]}") from exc
+
+    clip["edited_url"] = rendered["url"]
+    clip["edit_settings"] = edit.model_dump()
+    clip["edit_settings"]["start"] = start
+    clip["edit_settings"]["end"] = end
+    save_job(job)
+    return {"clip": clip, "edited": rendered}
 
 
 @app.get("/files/{job_id}/{filename}")
 async def get_clip(job_id: str, filename: str) -> FileResponse:
-    if not (
-        job_id.isalnum()
-        and filename.startswith("clip_")
-        and filename.endswith(".mp4")
-        and filename[5:-4].isdigit()
-    ):
+    if not JOB_ID_RE.fullmatch(job_id) or not CLIP_FILE_RE.fullmatch(filename):
         raise HTTPException(404, "File not found.")
     directory = (CLIPS / job_id).resolve()
     path = (directory / filename).resolve()
@@ -175,12 +282,7 @@ async def get_clip(job_id: str, filename: str) -> FileResponse:
 
 @app.get("/subtitles/{job_id}/{filename}")
 async def get_subtitle(job_id: str, filename: str) -> FileResponse:
-    if not (
-        job_id.isalnum()
-        and filename.startswith("clip_")
-        and filename.endswith(".srt")
-        and filename[5:-4].isdigit()
-    ):
+    if not JOB_ID_RE.fullmatch(job_id) or not SRT_FILE_RE.fullmatch(filename):
         raise HTTPException(404, "Subtitle not found.")
     directory = (CLIPS / job_id).resolve()
     path = (directory / filename).resolve()
@@ -190,11 +292,18 @@ async def get_subtitle(job_id: str, filename: str) -> FileResponse:
 
 
 @app.delete("/api/jobs/{job_id}")
-async def delete_job(job_id: str) -> dict[str, bool]:
-    with _jobs_lock:
-        job = _jobs.pop(job_id, None)
-    if not job:
+async def delete_project(job_id: str) -> dict[str, bool]:
+    if not JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(404, "Project not found.")
-    Path(job["source_path"]).unlink(missing_ok=True)
+    with _jobs_lock:
+        job = get_job(job_id)
+        if not job:
+            raise HTTPException(404, "Project not found.")
+        if job["status"] in {"queued", "processing"}:
+            raise HTTPException(409, "Cannot delete a project while it is processing.")
+        deleted = db_delete_job(job_id)
+    if not deleted:
+        raise HTTPException(404, "Project not found.")
+    Path(deleted["source_path"]).unlink(missing_ok=True)
     shutil.rmtree(CLIPS / job_id, ignore_errors=True)
     return {"deleted": True}
