@@ -170,7 +170,7 @@ async def login(payload: AuthPayload, response: Response):
 
 
 @app.post("/api/auth/logout")
-async def logout(response):
+async def logout(response: Response):
     response.delete_cookie("shortforge_session", path="/")
     return {"status": "ok"}
 
@@ -181,7 +181,7 @@ async def home() -> FileResponse:
 
 
 @app.get("/api/health")
-async def health() -> dict[str, str]:
+async def health() -> dict[str, Any]:
     return {"status": "ok", "name": "ShortForge", "version": "0.2.0", "auth_required": bool(SHORTFORGE_API_KEY)}
 
 
