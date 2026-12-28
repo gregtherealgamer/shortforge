@@ -258,7 +258,7 @@ def _render_command(
         )
     if title.strip():
         title_file = output_dir / (output_path.stem + "_title.txt")
-        title_file.write_text(title.strip().replace("\\r", " ").replace("\\n", " "), encoding="utf-8")
+        title_file.write_text(title.strip().replace(chr(13), " ").replace(chr(10), " "), encoding="utf-8")
         filters.append(
             f"drawtext=textfile={_escape_filter_path(title_file.name)}:"
             "fontcolor=white:fontsize=54:box=1:boxcolor=black@0.55:"
