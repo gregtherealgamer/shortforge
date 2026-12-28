@@ -1,0 +1,2 @@
+# Optional face-aware crop anchoring (OpenCV Haar cascade)
+opencv-python-headless>=4.10,<5
