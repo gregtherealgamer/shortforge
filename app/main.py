@@ -285,8 +285,8 @@ async def upload_logo(job_id: str, file: UploadFile = File(...)) -> dict[str, st
         raise HTTPException(415, "Logo must be a PNG, JPG, or WEBP image.")
     signature = await file.read(16)
     valid = (
-        signature.startswith(b"\\x89PNG\\r\\n\\x1a\\n")
-        or signature.startswith(b"\\xff\\xd8\\xff")
+        signature.startswith(bytes.fromhex("89504e470d0a1a0a"))
+        or signature.startswith(bytes.fromhex("ffd8ff"))
         or (signature.startswith(b"RIFF") and signature[8:12] == b"WEBP")
     )
     if not valid:
