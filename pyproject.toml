@@ -1,0 +1,11 @@
+[project]
+name = "shortforge"
+version = "0.1.0"
+description = "A local-first open-source long-video-to-shorts studio"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
